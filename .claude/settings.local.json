@@ -1,0 +1,40 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npx expo:*)",
+      "Bash(npm install:*)",
+      "Bash(npx tsc:*)",
+      "Bash(curl -s \"https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-kjv/books/genesis/chapters/1.json\")",
+      "Bash(curl -s \"https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-kjv/books/1-samuel/chapters/1.json\")",
+      "Bash(curl -s \"https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-kjv/books/song-of-solomon/chapters/1.json\")",
+      "Bash(curl -s \"https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-kjv/books/psalms/chapters/1.json\")",
+      "Bash(curl -s \"https://raw.githubusercontent.com/wldeh/bible-api/main/bibles/en-kjv/books/1-samuel/chapters/1.json\")",
+      "Bash(curl -s \"https://raw.githubusercontent.com/wldeh/bible-api/main/bibles/en-kjv/books/song-of-solomon/chapters/1.json\")",
+      "Bash(curl -s \"https://raw.githubusercontent.com/wldeh/bible-api/master/bibles/en-kjv/books/1-samuel/chapters/1.json\")",
+      "Bash(curl -s \"https://raw.githubusercontent.com/wldeh/bible-api/master/bibles/en-kjv/books/\")",
+      "Bash(curl -sL \"https://api.github.com/repos/wldeh/bible-api/contents/bibles/en-kjv/books\")",
+      "Bash(python3 -c \"import sys,json; data=json.load\\(sys.stdin\\); [print\\(d[''''name'''']\\) for d in data]\")",
+      "Bash(curl -s \"https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-kjv/books/1samuel/chapters/1.json\")",
+      "Bash(curl -s \"https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-kjv/books/songofsolomon/chapters/1.json\")",
+      "Bash(python3 -c \"import sys,json; d=json.load\\(sys.stdin\\); print\\(list\\(d.keys\\(\\)\\)\\); print\\(list\\(d[''''data''''][0].keys\\(\\)\\)\\)\")",
+      "Bash(curl -s \"https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-kjv/books/1corinthians/chapters/1.json\")",
+      "Bash(curl -s \"https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-kjv/books/2kings/chapters/1.json\")",
+      "Bash(npm uninstall:*)",
+      "Bash(npx jest:*)",
+      "Bash(curl -s \"https://raw.githubusercontent.com/wldeh/bible-api/main/bibles/en-niv/books/genesis/chapters/1.json\")",
+      "Bash(curl -s \"https://raw.githubusercontent.com/wldeh/bible-api/main/bibles/en-esv/books/genesis/chapters/1.json\")",
+      "Bash(curl -s \"https://api.github.com/repos/wldeh/bible-api/contents/bibles\")",
+      "Bash(python3 -c \":*)",
+      "Bash(curl -s \"https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-bsb/books/genesis/chapters/1.json\")",
+      "Bash(curl -s \"https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-lsv/books/genesis/chapters/1.json\")",
+      "Bash(npx ts-node --skip-project -e \":*)",
+      "Bash(npx tsx -e \":*)",
+      "Bash(node -e \":*)",
+      "Bash(curl -s \"https://bolls.life/get/NIV/1/1/\")",
+      "Bash(curl -s -w \"\\\\nHTTP_STATUS: %{http_code}\" \"https://bolls.life/get/NIV/1/1/\")",
+      "Bash(curl -s \"https://bolls.life/get-books/NIV/\")",
+      "Bash(find /Users/jaydenl/Dev/StrikeEm/DoomGuard -name *.test.ts -o -name *.test.tsx)",
+      "WebFetch(domain:www.instagram.com)"
+    ]
+  }
+}
