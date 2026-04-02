@@ -1,0 +1,134 @@
+diff --git a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java
+index 0287e1c..e68ccee 100644
+--- a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java
++++ b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewClient.java
+@@ -35,6 +35,12 @@ import com.reactnativecommunity.webview.events.TopShouldStartLoadWithRequestEven
+ import android.webkit.CookieManager;
+ import android.webkit.CookieSyncManager;
+ 
++import java.io.InputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.util.List;
++import java.util.HashMap;
++import java.util.Map;
+ import java.util.concurrent.atomic.AtomicReference;
+ 
+ public class RNCWebViewClient extends WebViewClient {
+@@ -327,4 +333,98 @@ public class RNCWebViewClient extends WebViewClient {
+     public void setProgressChangedFilter(RNCWebView.ProgressChangedFilter filter) {
+         progressChangedFilter = filter;
+     }
++
++    @Override
++    public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
++        String url = request.getUrl().toString();
++
++        // Only intercept http(s) GET sub-resource requests to strip X-Requested-With header.
++        // Skip main frame (document) loads — HttpURLConnection doesn't share WebView's
++        // TLS session/state, which breaks the initial page load on sites like Instagram.
++        if (request.isForMainFrame() ||
++            !request.getMethod().equalsIgnoreCase("GET") ||
++            (!url.startsWith("http://") && !url.startsWith("https://"))) {
++            return super.shouldInterceptRequest(view, request);
++        }
++
++        try {
++            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
++            conn.setRequestMethod("GET");
++            conn.setInstanceFollowRedirects(true);
++
++            // Copy all request headers EXCEPT X-Requested-With
++            Map<String, String> reqHeaders = request.getRequestHeaders();
++            if (reqHeaders != null) {
++                for (Map.Entry<String, String> entry : reqHeaders.entrySet()) {
++                    if (!entry.getKey().equalsIgnoreCase("X-Requested-With")) {
++                        conn.setRequestProperty(entry.getKey(), entry.getValue());
++                    }
++                }
++            }
++
++            // Forward cookies
++            String cookies = CookieManager.getInstance().getCookie(url);
++            if (cookies != null) {
++                conn.setRequestProperty("Cookie", cookies);
++            }
++
++            conn.connect();
++
++            // Sync response cookies back
++            Map<String, List<String>> headerFields = conn.getHeaderFields();
++            if (headerFields != null) {
++                List<String> setCookieHeaders = headerFields.get("Set-Cookie");
++                if (setCookieHeaders != null) {
++                    for (String cookie : setCookieHeaders) {
++                        CookieManager.getInstance().setCookie(url, cookie);
++                    }
++                    CookieManager.getInstance().flush();
++                }
++            }
++
++            // Parse content type
++            String contentType = conn.getContentType();
++            String mimeType = "text/html";
++            String encoding = "UTF-8";
++            if (contentType != null) {
++                String[] parts = contentType.split(";");
++                mimeType = parts[0].trim();
++                for (String part : parts) {
++                    String trimmed = part.trim();
++                    if (trimmed.toLowerCase().startsWith("charset=")) {
++                        encoding = trimmed.substring(8).trim();
++                    }
++                }
++            }
++
++            int statusCode = conn.getResponseCode();
++            String reasonPhrase = conn.getResponseMessage();
++            if (reasonPhrase == null) reasonPhrase = "OK";
++
++            InputStream inputStream;
++            try {
++                inputStream = conn.getInputStream();
++            } catch (Exception e) {
++                inputStream = conn.getErrorStream();
++            }
++
++            if (inputStream == null) {
++                return super.shouldInterceptRequest(view, request);
++            }
++
++            // Flatten response headers
++            Map<String, String> responseHeaders = new HashMap<>();
++            if (headerFields != null) {
++                for (Map.Entry<String, List<String>> entry : headerFields.entrySet()) {
++                    if (entry.getKey() != null && entry.getValue() != null && !entry.getValue().isEmpty()) {
++                        responseHeaders.put(entry.getKey(), entry.getValue().get(0));
++                    }
++                }
++            }
++
++            return new WebResourceResponse(mimeType, encoding, statusCode, reasonPhrase, responseHeaders, inputStream);
++        } catch (Exception e) {
++            return super.shouldInterceptRequest(view, request);
++        }
++    }
+ }
+\ No newline at end of file
+diff --git a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
+index f83033b..388967d 100644
+--- a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
++++ b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
+@@ -83,6 +83,12 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
+         settings.allowUniversalAccessFromFileURLs = false
+         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+ 
++        // Strip X-Requested-With header so sites (e.g. Instagram) don't
++        // fingerprint the embedding app's package name and block the WebView.
++        if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
++            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
++        }
++
+         // Fixes broken full-screen modals/galleries due to body height being 0.
+         webView.layoutParams = ViewGroup.LayoutParams(
+             ViewGroup.LayoutParams.MATCH_PARENT,

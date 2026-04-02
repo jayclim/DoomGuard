@@ -39,6 +39,8 @@ export interface Verse {
   heading?: string;
   /** True if this verse (or part of it) contains words spoken by Jesus. */
   isJesusWords?: boolean;
+  /** Poetry lines — when present, render as stacked indented lines instead of inline prose. */
+  poetryLines?: string[];
 }
 
 export interface Chapter {
@@ -72,3 +74,24 @@ export type ServiceStatus = "idle" | "loading" | "authenticated" | "error";
 // ── Reading Modes ───────────────────────────────────────
 
 export type ReadingMode = "on-track" | "catching-up" | "just-read";
+
+// ── Plan Configuration ──────────────────────────────────
+
+export type DailyReadingType = "votd" | "chapter";
+
+export interface PlanConfig {
+  mode: ReadingMode;
+  /** Total days for the original plan (e.g. 365 for Jan 1→Dec 31). */
+  totalDays: number;
+  /** Index in the flat all-chapters list to start from (for catch-up). */
+  startChapterIndex: number;
+  /** Only for "just-read" mode. */
+  dailyType?: DailyReadingType;
+  /** Same as totalDays — kept for progress bar display stability. */
+  originalTotalDays?: number;
+  /**
+   * For catch-up mode: number of days in the expedited catch-up plan
+   * (today → end date). The catch-up plan has this many entries.
+   */
+  catchUpDays?: number;
+}

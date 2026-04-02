@@ -14,12 +14,55 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import type { InstalledApp } from "../../modules/usage-monitor/src";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useNavigation } from "@react-navigation/native";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
+import type { RootStackParamList } from "../navigation/AppNavigator";
 import { getCommentaryService, getScriptureProvider, getReadingService } from "../services/factory";
 import { STORAGE_KEYS } from "../storage/keys";
 import type { AIProviderType } from "../storage/keys";
 import { useFontSize } from "../hooks/useFontSize";
+import { usePrefetch } from "../hooks/usePrefetch";
 import type { FontSizeOption } from "../hooks/useFontSize";
+import { useReadingMode } from "../hooks/useReadingMode";
+import type { ReadingMode } from "../domain/models";
+import { useAppBlocker } from "../hooks/useAppBlocker";
+
+// ── App blocker groups ──────────────────────────────────
+
+const APP_GROUPS: { label: string; packages: string[] }[] = [
+  {
+    label: "Social Media",
+    packages: [
+      "com.instagram.android",
+      "com.twitter.android",
+      "com.zhiliaoapp.musically",   // TikTok
+      "com.google.android.youtube",
+      "com.reddit.frontpage",
+      "com.snapchat.android",
+      "com.facebook.katana",
+      "com.facebook.orca",          // Messenger
+      "com.pinterest",
+      "com.linkedin.android",
+    ],
+  },
+  {
+    label: "Games",
+    packages: [
+      "com.supercell.brawlstars",
+      "com.supercell.clashroyale",
+      "com.supercell.clashofclans",
+      "com.supercell.squad",        // Squad Busters
+      "com.activision.callofduty.shooter",
+      "com.mojang.minecraftpe",
+      "com.innersloth.spacemafia",  // Among Us
+      "com.kiloo.subwaysurf",
+      "com.dts.freefireth",         // Free Fire
+      "com.mobile.legends",
+    ],
+  },
+];
 
 // ── Provider presets ────────────────────────────────────
 
@@ -63,6 +106,7 @@ const PROVIDERS: AIProviderType[] = ["anthropic", "openai", "gemini"];
 const VERSION_LABELS: Record<string, string> = {
   "NIV":    "New International Version (NIV)",
   "ESV":    "English Standard Version (ESV)",
+  "NKJV":   "New King James Version (NKJV)",
   "en-kjv": "King James Version (KJV)",
   "en-bsb": "Berean Standard Bible (BSB)",
   "en-web": "World English Bible (WEB)",
@@ -86,6 +130,12 @@ const IG_THEME_OPTIONS: { key: IgThemeOption; label: string }[] = [
   { key: "light", label: "Light" },
 ];
 
+const READING_MODE_OPTIONS: { key: ReadingMode; label: string; desc: string }[] = [
+  { key: "on-track", label: "On Track", desc: "Follow the daily plan" },
+  { key: "catching-up", label: "Catch Up", desc: "Focus on missed days" },
+  { key: "just-read", label: "Daily Reading", desc: "Read at your own pace" },
+];
+
 // ── Storage key map per provider ────────────────────────
 
 const KEY_STORAGE: Record<AIProviderType, string> = {
@@ -101,6 +151,8 @@ const MODEL_STORAGE: Record<AIProviderType, string> = {
 };
 
 export function SettingsScreen() {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+
   // AI provider state
   const [activeProvider, setActiveProvider] = useState<AIProviderType>("anthropic");
   const [keys, setKeys] = useState<Record<AIProviderType, string>>({
@@ -123,7 +175,15 @@ export function SettingsScreen() {
   // Other settings
   const [selectedVersion, setSelectedVersion] = useState("NIV");
   const { fontSizeOption, setFontSize } = useFontSize();
+  const { mode: readingMode, setMode: setReadingMode } = useReadingMode();
   const [igTheme, setIgTheme] = useState<IgThemeOption>("system");
+  const [infiniteScroll, setInfiniteScroll] = useState(true);
+  const appBlocker = useAppBlocker();
+  const prefetch = usePrefetch();
+
+  // Blocked apps picker
+  const [appDropdownOpen, setAppDropdownOpen] = useState(false);
+  const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
 
   // ── Load saved state ──────────────────────────────────
 
@@ -167,6 +227,19 @@ export function SettingsScreen() {
     AsyncStorage.getItem(STORAGE_KEYS.INSTAGRAM_THEME).then((v) => {
       if (v === "dark" || v === "light" || v === "system") setIgTheme(v);
     });
+
+    // Load infinite scroll
+    AsyncStorage.getItem(STORAGE_KEYS.INFINITE_SCROLL).then((v) => {
+      if (v === "true") setInfiniteScroll(true);
+    });
+
+    // Load installed apps for blocker groups
+    if (appBlocker.available) {
+      try {
+        const apps = appBlocker.getInstalledApps();
+        setInstalledApps(apps);
+      } catch {}
+    }
   }, []);
 
   // ── AI provider actions ───────────────────────────────
@@ -224,6 +297,12 @@ export function SettingsScreen() {
     await AsyncStorage.setItem(STORAGE_KEYS.INSTAGRAM_THEME, theme);
   }, []);
 
+  const toggleInfiniteScroll = useCallback(async () => {
+    const next = !infiniteScroll;
+    setInfiniteScroll(next);
+    await AsyncStorage.setItem(STORAGE_KEYS.INFINITE_SCROLL, next ? "true" : "false");
+  }, [infiniteScroll]);
+
   const selectVersion = useCallback(async (v: string) => {
     setSelectedVersion(v);
     await AsyncStorage.setItem(STORAGE_KEYS.BIBLE_VERSION, v);
@@ -252,6 +331,193 @@ export function SettingsScreen() {
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+      {/* App Blocker (Android only) */}
+      {appBlocker.available && (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>APP BLOCKER</Text>
+          <Text style={styles.description}>
+            When enabled, DoomGuard monitors which apps you open. If you launch
+            a blocked app before completing your reading, DoomGuard pulls you back.
+          </Text>
+
+          {!appBlocker.hasPermission || !appBlocker.hasOverlayPermission ? (
+            <View>
+              {!appBlocker.hasPermission && (
+                <>
+                  <Text style={[styles.description, { color: "#CF6679" }]}>
+                    Usage access permission is required for this feature.
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.saveBtn}
+                    onPress={() => {
+                      appBlocker.openPermissionSettings();
+                      setTimeout(() => appBlocker.checkPermission(), 1000);
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.saveBtnText}>Grant Usage Access</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+              {appBlocker.hasPermission && !appBlocker.hasOverlayPermission && (
+                <>
+                  <Text style={[styles.description, { color: "#CF6679" }]}>
+                    "Display over other apps" permission is required to block apps.
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.saveBtn}
+                    onPress={() => {
+                      appBlocker.openOverlaySettings();
+                      setTimeout(() => appBlocker.checkPermission(), 1000);
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.saveBtnText}>Grant Overlay Permission</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+            </View>
+          ) : (
+            <>
+              <TouchableOpacity
+                style={[styles.toggleSingle, appBlocker.enabled && styles.toggleSingleActive]}
+                onPress={() => appBlocker.setEnabled(!appBlocker.enabled)}
+                activeOpacity={0.7}
+              >
+                <Text style={[styles.toggleSingleText, appBlocker.enabled && styles.toggleSingleTextActive]}>
+                  {appBlocker.enabled ? "Enabled" : "Disabled"}
+                </Text>
+              </TouchableOpacity>
+
+              {/* Blocked apps list */}
+              <Text style={[styles.modelLabel, { marginTop: 18, marginBottom: 10 }]}>
+                Blocked Apps
+              </Text>
+
+              {/* Quick-add groups */}
+              <View style={styles.groupRow}>
+                {APP_GROUPS.map((group) => {
+                  const installedInGroup = group.packages.filter((pkg) =>
+                    installedApps.some((a) => a.packageName === pkg)
+                  );
+                  const allAdded = installedInGroup.length > 0 &&
+                    installedInGroup.every((pkg) => appBlocker.blockedPackages.includes(pkg));
+                  return (
+                    <TouchableOpacity
+                      key={group.label}
+                      style={[styles.groupChip, allAdded && styles.groupChipActive]}
+                      onPress={() => {
+                        if (allAdded) {
+                          appBlocker.updateBlockedPackages(
+                            appBlocker.blockedPackages.filter(
+                              (pkg) => pkg === "com.instagram.android" || !group.packages.includes(pkg)
+                            )
+                          );
+                        } else {
+                          const toAdd = installedInGroup.filter(
+                            (pkg) => !appBlocker.blockedPackages.includes(pkg)
+                          );
+                          appBlocker.updateBlockedPackages([
+                            ...appBlocker.blockedPackages,
+                            ...toAdd,
+                          ]);
+                        }
+                      }}
+                      activeOpacity={0.7}
+                    >
+                      <Text style={[styles.groupChipText, allAdded && styles.groupChipTextActive]}>
+                        {group.label}
+                      </Text>
+                      {allAdded && <Text style={styles.groupChipCheck}> ✓</Text>}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              {appBlocker.blockedPackages.map((pkg) => {
+                const isInstagram = pkg === "com.instagram.android";
+                const label = isInstagram
+                  ? "Instagram"
+                  : installedApps.find((a) => a.packageName === pkg)?.label
+                    ?? pkg.split(".").pop();
+                return (
+                  <View key={pkg} style={styles.blockedAppRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.blockedAppName}>{label}</Text>
+                      <Text style={styles.blockedAppPkg}>{pkg}</Text>
+                    </View>
+                    {isInstagram ? (
+                      <Text style={styles.blockedAppLocked}>Always</Text>
+                    ) : (
+                      <TouchableOpacity
+                        onPress={() => {
+                          appBlocker.updateBlockedPackages(
+                            appBlocker.blockedPackages.filter((p) => p !== pkg)
+                          );
+                        }}
+                        activeOpacity={0.7}
+                      >
+                        <Text style={styles.blockedAppRemove}>Remove</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                );
+              })}
+
+              {/* Dropdown toggle */}
+              <TouchableOpacity
+                style={styles.addAppBtn}
+                onPress={() => {
+                  if (!appDropdownOpen) {
+                    const apps = appBlocker.getInstalledApps();
+                    setInstalledApps(apps);
+                  }
+                  setAppDropdownOpen(!appDropdownOpen);
+                }}
+                activeOpacity={0.7}
+              >
+                <Text style={styles.addAppBtnText}>
+                  {appDropdownOpen ? "Hide app list  ▴" : "+ Add App  ▾"}
+                </Text>
+              </TouchableOpacity>
+
+              {/* Inline dropdown list */}
+              {appDropdownOpen && (
+                <View style={styles.dropdownList}>
+                  {installedApps.filter((app) => !appBlocker.blockedPackages.includes(app.packageName)).length === 0 ? (
+                    <Text style={styles.dropdownEmpty}>All installed apps are already selected.</Text>
+                  ) : (
+                    <ScrollView style={styles.dropdownScroll} nestedScrollEnabled>
+                      {installedApps
+                        .filter((app) => !appBlocker.blockedPackages.includes(app.packageName))
+                        .map((app) => (
+                          <TouchableOpacity
+                            key={app.packageName}
+                            style={styles.dropdownItem}
+                            onPress={() => {
+                              appBlocker.updateBlockedPackages([
+                                ...appBlocker.blockedPackages,
+                                app.packageName,
+                              ]);
+                            }}
+                            activeOpacity={0.7}
+                          >
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.dropdownItemName}>{app.label}</Text>
+                              <Text style={styles.dropdownItemPkg}>{app.packageName}</Text>
+                            </View>
+                            <Text style={styles.dropdownItemAdd}>+</Text>
+                          </TouchableOpacity>
+                        ))}
+                    </ScrollView>
+                  )}
+                </View>
+              )}
+            </>
+          )}
+        </View>
+      )}
+
       {/* AI Study Notes — Multi-provider */}
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>AI STUDY NOTES</Text>
@@ -379,6 +645,66 @@ export function SettingsScreen() {
         })}
       </View>
 
+      {/* Scripture Download */}
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>OFFLINE SCRIPTURE</Text>
+        <Text style={styles.description}>
+          Download NIV, ESV, and NKJV for instant offline reading.
+          {prefetch.percent === 100
+            ? " All chapters downloaded."
+            : " Downloads continue in the background."}
+        </Text>
+
+        {/* Progress bar */}
+        <View style={styles.prefetchBarOuter}>
+          <View
+            style={[
+              styles.prefetchBarInner,
+              { width: `${Math.max(prefetch.percent, 1)}%` },
+            ]}
+          />
+        </View>
+        <View style={styles.prefetchInfo}>
+          <Text style={styles.prefetchPercent}>{prefetch.percent}%</Text>
+          {prefetch.progress.running && prefetch.percent < 100 && (
+            <Text style={styles.prefetchDetail}>
+              {prefetch.progress.currentVersion} — {prefetch.progress.currentBook}
+            </Text>
+          )}
+          {prefetch.progress.error && (
+            <Text style={[styles.prefetchDetail, { color: "#CF6679" }]}>
+              {prefetch.progress.error}
+            </Text>
+          )}
+        </View>
+
+        {prefetch.percent < 100 && (
+          <TouchableOpacity
+            style={[
+              styles.toggleSingle,
+              prefetch.progress.running && styles.toggleSingleActive,
+            ]}
+            onPress={() => {
+              if (prefetch.progress.running) {
+                prefetch.stop();
+              } else {
+                prefetch.start();
+              }
+            }}
+            activeOpacity={0.7}
+          >
+            <Text
+              style={[
+                styles.toggleSingleText,
+                prefetch.progress.running && styles.toggleSingleTextActive,
+              ]}
+            >
+              {prefetch.progress.running ? "Downloading..." : "Start Download"}
+            </Text>
+          </TouchableOpacity>
+        )}
+      </View>
+
       {/* Font Size */}
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>TEXT SIZE</Text>
@@ -399,6 +725,65 @@ export function SettingsScreen() {
             );
           })}
         </View>
+      </View>
+
+      {/* Reading Mode */}
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>READING MODE</Text>
+        <Text style={styles.description}>
+          Switch modes to reconfigure your reading plan. This will reset your current progress.
+        </Text>
+        {READING_MODE_OPTIONS.map(({ key, label, desc }) => {
+          const isActive = key === readingMode;
+          return (
+            <TouchableOpacity
+              key={key}
+              style={[styles.modeRow, isActive && styles.modeRowActive]}
+              onPress={() => {
+                if (isActive) return;
+                Alert.alert(
+                  "Switch Reading Mode?",
+                  "This will reset your current reading progress and take you through setup for the new mode.",
+                  [
+                    { text: "Cancel", style: "cancel" },
+                    {
+                      text: "Switch",
+                      onPress: () => {
+                        navigation.navigate("Welcome", { switchMode: key });
+                      },
+                    },
+                  ]
+                );
+              }}
+              activeOpacity={0.7}
+            >
+              <View style={[styles.radio, isActive && styles.radioActive]}>
+                {isActive && <View style={styles.radioDot} />}
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.modeLabel, isActive && styles.modeLabelActive]}>{label}</Text>
+                <Text style={styles.modeDesc}>{desc}</Text>
+              </View>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
+      {/* Infinite Scroll */}
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>INFINITE SCROLL</Text>
+        <Text style={styles.description}>
+          When enabled, all chapters in a reading are displayed as one continuous scroll instead of separate tabs.
+        </Text>
+        <TouchableOpacity
+          style={[styles.toggleSingle, infiniteScroll && styles.toggleSingleActive]}
+          onPress={toggleInfiniteScroll}
+          activeOpacity={0.7}
+        >
+          <Text style={[styles.toggleSingleText, infiniteScroll && styles.toggleSingleTextActive]}>
+            {infiniteScroll ? "Enabled" : "Disabled"}
+          </Text>
+        </TouchableOpacity>
       </View>
 
       {/* Instagram Theme */}
@@ -450,7 +835,10 @@ export function SettingsScreen() {
                       await AsyncStorage.multiRemove(
                         allKeys.filter((k) => k.startsWith("@"))
                       );
-                      Alert.alert("Done", "All data wiped. Restart the app.");
+                      navigation.reset({
+                        index: 0,
+                        routes: [{ name: "Welcome" }],
+                      });
                     } catch (e) {
                       Alert.alert("Error", String(e));
                     }
@@ -543,7 +931,7 @@ export function SettingsScreen() {
                 "Reading Service State",
                 [
                   `Plan: ${plan.name}`,
-                  `Completed: ${plan.completedDays}/365`,
+                  `Completed: ${plan.completedDays}/${plan.totalDays}`,
                   `Today: Day ${today?.day ?? "?"} — ${today?.label ?? "none"}`,
                   `Today complete: ${complete}`,
                   `Completed days: [${completed.slice(0, 20).join(", ")}${completed.length > 20 ? "..." : ""}]`,
@@ -556,6 +944,50 @@ export function SettingsScreen() {
           activeOpacity={0.8}
         >
           <Text style={styles.debugBtnText}>Reading Service State</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.debugBtn, { marginTop: 8 }]}
+          onPress={() => {
+            Alert.alert(
+              "Simulate Day Passing",
+              "This advances the plan forward by 1 day (by shifting the start date earlier). Your completed days stay the same.",
+              [
+                { text: "Cancel", style: "cancel" },
+                {
+                  text: "Advance 1 Day",
+                  onPress: async () => {
+                    try {
+                      const dateStr = await AsyncStorage.getItem(STORAGE_KEYS.START_DATE);
+                      if (!dateStr) {
+                        Alert.alert("Error", "No plan start date found. Start a plan first.");
+                        return;
+                      }
+                      const startDate = new Date(dateStr);
+                      startDate.setDate(startDate.getDate() - 1);
+                      await AsyncStorage.setItem(STORAGE_KEYS.START_DATE, startDate.toISOString());
+                      // Clear extra reading counter so it resets for the "new day"
+                      await AsyncStorage.removeItem(STORAGE_KEYS.EXTRA_READING);
+                      // Force the service to reload
+                      const svc = getReadingService() as any;
+                      svc.loaded = false;
+                      svc.startDate = null;
+                      const entry = await svc.getTodayEntry();
+                      Alert.alert(
+                        "Done",
+                        `Advanced to Day ${entry?.day ?? "?"}.\nNavigate away and back for full effect.`
+                      );
+                    } catch (e) {
+                      Alert.alert("Error", String(e));
+                    }
+                  },
+                },
+              ]
+            );
+          }}
+          activeOpacity={0.8}
+        >
+          <Text style={styles.debugBtnText}>Simulate Day Passing</Text>
         </TouchableOpacity>
 
         <TouchableOpacity
@@ -588,24 +1020,24 @@ const styles = StyleSheet.create({
     backgroundColor: "#121010",
   },
   content: {
-    padding: 20,
+    padding: 24,
     paddingBottom: 60,
   },
   section: {
     marginBottom: 36,
   },
   sectionTitle: {
-    fontSize: 11,
+    fontSize: 13,
     fontWeight: "700",
     color: "#C4A97D",
     letterSpacing: 1.5,
-    marginBottom: 8,
+    marginBottom: 12,
   },
   description: {
-    fontSize: 14,
-    lineHeight: 22,
+    fontSize: 15,
+    lineHeight: 24,
     color: "#8B7D6B",
-    marginBottom: 12,
+    marginBottom: 14,
   },
 
   // Provider cards
@@ -613,8 +1045,8 @@ const styles = StyleSheet.create({
     backgroundColor: "#1C1814",
     borderWidth: 1,
     borderColor: "#2D2620",
-    borderRadius: 12,
-    padding: 14,
+    borderRadius: 14,
+    padding: 16,
     marginBottom: 12,
   },
   providerCardActive: {
@@ -626,26 +1058,26 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   radio: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     borderWidth: 2,
     borderColor: "#4A3F34",
     justifyContent: "center",
     alignItems: "center",
-    marginRight: 10,
+    marginRight: 12,
   },
   radioActive: {
     borderColor: "#C4A97D",
   },
   radioDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
     backgroundColor: "#C4A97D",
   },
   providerName: {
-    fontSize: 16,
+    fontSize: 18,
     fontWeight: "600",
     color: "#8B7D6B",
     flex: 1,
@@ -654,7 +1086,7 @@ const styles = StyleSheet.create({
     color: "#C4A97D",
   },
   keyConfigured: {
-    fontSize: 11,
+    fontSize: 13,
     color: "#6B8F63",
     fontWeight: "500",
   },
@@ -666,27 +1098,27 @@ const styles = StyleSheet.create({
     backgroundColor: "#151210",
     borderWidth: 1,
     borderColor: "#2D2620",
-    borderRadius: 8,
-    padding: 12,
+    borderRadius: 10,
+    padding: 14,
     color: "#E8E0D4",
-    fontSize: 14,
+    fontSize: 16,
   },
 
   modelLabel: {
-    fontSize: 12,
+    fontSize: 14,
     color: "#8B7D6B",
     fontWeight: "500",
-    marginTop: 10,
-    marginBottom: 6,
+    marginTop: 12,
+    marginBottom: 8,
   },
   modelRow: {
     flexDirection: "row",
-    gap: 6,
+    gap: 8,
   },
   modelBtn: {
     flex: 1,
-    paddingVertical: 8,
-    borderRadius: 6,
+    paddingVertical: 12,
+    borderRadius: 8,
     alignItems: "center",
     backgroundColor: "#151210",
     borderWidth: 1,
@@ -698,7 +1130,7 @@ const styles = StyleSheet.create({
   },
   modelBtnText: {
     color: "#8B7D6B",
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: "500",
   },
   modelBtnTextActive: {
@@ -708,15 +1140,15 @@ const styles = StyleSheet.create({
 
   saveBtn: {
     backgroundColor: "#C4A97D",
-    paddingVertical: 14,
-    borderRadius: 10,
+    paddingVertical: 16,
+    borderRadius: 12,
     alignItems: "center",
     marginTop: 4,
   },
   saveBtnText: {
     color: "#151210",
-    fontSize: 15,
-    fontWeight: "600",
+    fontSize: 17,
+    fontWeight: "700",
   },
 
   // Version picker
@@ -724,11 +1156,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    paddingVertical: 12,
-    paddingHorizontal: 16,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
     backgroundColor: "#1C1814",
-    borderRadius: 8,
-    marginBottom: 6,
+    borderRadius: 10,
+    marginBottom: 8,
     borderWidth: 1,
     borderColor: "#2D2620",
   },
@@ -737,7 +1169,7 @@ const styles = StyleSheet.create({
   },
   versionText: {
     color: "#D4C8B8",
-    fontSize: 14,
+    fontSize: 16,
     fontWeight: "500",
     flex: 1,
   },
@@ -747,7 +1179,7 @@ const styles = StyleSheet.create({
   },
   checkmark: {
     color: "#C4A97D",
-    fontSize: 16,
+    fontSize: 18,
     fontWeight: "700",
     marginLeft: 8,
   },
@@ -755,12 +1187,12 @@ const styles = StyleSheet.create({
   // Toggle buttons (font size, IG theme)
   toggleRow: {
     flexDirection: "row",
-    gap: 8,
+    gap: 10,
   },
   toggleBtn: {
     flex: 1,
-    paddingVertical: 12,
-    borderRadius: 8,
+    paddingVertical: 16,
+    borderRadius: 10,
     alignItems: "center",
     backgroundColor: "#1C1814",
     borderWidth: 1,
@@ -772,7 +1204,7 @@ const styles = StyleSheet.create({
   },
   toggleBtnText: {
     color: "#8B7D6B",
-    fontSize: 14,
+    fontSize: 16,
     fontWeight: "500",
   },
   toggleBtnTextActive: {
@@ -780,23 +1212,230 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
 
+  // Reading mode rows
+  modeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    backgroundColor: "#1C1814",
+    borderRadius: 10,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: "#2D2620",
+  },
+  modeRowActive: {
+    borderColor: "#C4A97D",
+  },
+  modeLabel: {
+    fontSize: 16,
+    fontWeight: "600",
+    color: "#D4C8B8",
+  },
+  modeLabelActive: {
+    color: "#C4A97D",
+  },
+  modeDesc: {
+    fontSize: 13,
+    color: "#8B7D6B",
+    marginTop: 2,
+  },
+
+  // Infinite scroll toggle
+  toggleSingle: {
+    paddingVertical: 16,
+    borderRadius: 10,
+    alignItems: "center",
+    backgroundColor: "#1C1814",
+    borderWidth: 1,
+    borderColor: "#2D2620",
+  },
+  toggleSingleActive: {
+    borderColor: "#C4A97D",
+    backgroundColor: "#2D2620",
+  },
+  toggleSingleText: {
+    color: "#8B7D6B",
+    fontSize: 16,
+    fontWeight: "500",
+  },
+  toggleSingleTextActive: {
+    color: "#C4A97D",
+    fontWeight: "600",
+  },
+
+  // Prefetch progress
+  prefetchBarOuter: {
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: "#2D2620",
+    overflow: "hidden" as const,
+    marginBottom: 8,
+  },
+  prefetchBarInner: {
+    height: "100%" as const,
+    borderRadius: 3,
+    backgroundColor: "#C4A97D",
+  },
+  prefetchInfo: {
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    gap: 10,
+    marginBottom: 12,
+  },
+  prefetchPercent: {
+    fontSize: 14,
+    fontWeight: "600" as const,
+    color: "#C4A97D",
+  },
+  prefetchDetail: {
+    fontSize: 13,
+    color: "#8B7D6B",
+    flex: 1,
+  },
+
   // Debug buttons
   debugBtn: {
     backgroundColor: "#2A1A1A",
     borderWidth: 1,
     borderColor: "#5C2A2A",
-    paddingVertical: 12,
-    borderRadius: 10,
+    paddingVertical: 14,
+    borderRadius: 12,
     alignItems: "center",
   },
   resetBtnText: {
     color: "#CF6679",
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: "600",
   },
   debugBtnText: {
     color: "#D4C8B8",
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "500",
+  },
+
+  // Quick-add groups
+  groupRow: {
+    flexDirection: "row",
+    gap: 10,
+    marginBottom: 14,
+  },
+  groupChip: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 10,
+    backgroundColor: "#1C1814",
+    borderWidth: 1,
+    borderColor: "#2D2620",
+    alignItems: "center",
+    justifyContent: "center",
+    flexDirection: "row",
+  },
+  groupChipActive: {
+    backgroundColor: "#1A2418",
+    borderColor: "#4A6741",
+  },
+  groupChipText: {
+    color: "#D4C8B8",
+    fontSize: 14,
+    fontWeight: "600",
+  },
+  groupChipTextActive: {
+    color: "#6B8F63",
+  },
+  groupChipCheck: {
+    color: "#6B8F63",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+
+  // Blocked apps
+  blockedAppRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#1C1814",
+    borderRadius: 10,
+    padding: 14,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: "#2D2620",
+  },
+  blockedAppName: {
+    color: "#E8E0D4",
+    fontSize: 16,
+    fontWeight: "500",
+  },
+  blockedAppPkg: {
+    color: "#8B7D6B",
+    fontSize: 12,
+    marginTop: 2,
+  },
+  blockedAppLocked: {
+    color: "#6B8F63",
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  blockedAppRemove: {
+    color: "#CF6679",
+    fontSize: 14,
+    fontWeight: "600",
+  },
+  addAppBtn: {
+    paddingVertical: 14,
+    borderRadius: 10,
+    alignItems: "center",
+    backgroundColor: "#1C1814",
+    borderWidth: 1,
+    borderColor: "#2D2620",
+    borderStyle: "dashed",
+    marginTop: 4,
+  },
+  addAppBtnText: {
+    color: "#C4A97D",
+    fontSize: 16,
+    fontWeight: "600",
+  },
+
+  // Inline dropdown for adding apps
+  dropdownList: {
+    backgroundColor: "#1C1814",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#2D2620",
+    overflow: "hidden",
+    marginTop: 10,
+  },
+  dropdownScroll: {
+    maxHeight: 300,
+  },
+  dropdownItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "#2D2620",
+  },
+  dropdownItemName: {
+    color: "#D4C8B8",
+    fontSize: 16,
+    fontWeight: "500",
+  },
+  dropdownItemPkg: {
+    color: "#8B7D6B",
+    fontSize: 12,
+    marginTop: 2,
+  },
+  dropdownItemAdd: {
+    color: "#C4A97D",
+    fontSize: 22,
+    fontWeight: "600",
+    marginLeft: 12,
+  },
+  dropdownEmpty: {
+    color: "#8B7D6B",
+    fontSize: 14,
+    textAlign: "center",
+    padding: 20,
   },
 });

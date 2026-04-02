@@ -55,7 +55,7 @@ describe("LocalReadingRepository", () => {
       await repo.startPlan();
       const plan = await repo.getReadingPlan();
 
-      expect(plan.id).toBe("bible-in-one-year");
+      expect(plan.id).toBe("bible-reading-plan");
       expect(plan.name).toBe("The Bible in One Year");
       expect(plan.totalDays).toBe(365);
       expect(plan.completedDays).toBe(0);

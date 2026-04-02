@@ -1,27 +1,40 @@
 # CLAUDE.md — DoomGuard Technical Specification
 
 > **Purpose of this document**: This is the single source of truth for
-> finishing the DoomGuard app. It contains the project context, the
-> architecture rules you must follow, every known bug, every missing
-> feature, and the exact task list to get from the current state to a
-> shippable Android APK. Execute the tasks in order.
+> the DoomGuard app. It contains the project context, architecture
+> rules, current file inventory, and conventions.
 
 ---
 
 ## 1. PROJECT OVERVIEW
 
 DoomGuard is a React Native (Expo) Android app that gates Instagram
-access behind daily Bible reading. The user reads their assigned
-chapters inside the app. Once they scroll through all of today's
-chapters and tap "Mark Complete", a curated Instagram WebView unlocks
-with Reels and Explore surgically removed.
+access behind daily Bible reading. It works in two complementary ways:
 
-An optional AI study-notes feature (powered by the Anthropic Messages
-API) lets the user tap "Study Notes" on any chapter for contextual
-commentary, or long-press any verse for a plain-language explanation.
-This feature requires the user to enter their own Anthropic API key in
-Settings. If no key is configured, the feature is invisible — the app
-still works as a reader + Instagram gate.
+1. **In-app gate with two WebView modes**:
+   - **DM-only mode** (before reading): The Instagram tab is always
+     available but locked to `/direct/` — the user can send and receive
+     messages but cannot browse Feed, Reels, or Explore.
+   - **Full mode** (after reading): The full Instagram WebView unlocks
+     with Reels and Explore surgically removed.
+
+2. **App blocker**: A native foreground service monitors which app is
+   in the foreground via Android's `UsageStatsManager`. If the user
+   opens the real Instagram app before completing today's reading,
+   DoomGuard automatically pulls itself to the foreground. The user
+   keeps real Instagram installed (for push notifications) but all
+   browsing is routed through DoomGuard's controlled WebView.
+
+The app has a bottom tab navigator with four tabs: Today (hub screen
+with progress, streak, verse of the day, and quick actions), Bible
+(browse any book/chapter), Instagram (DMs always, full after reading),
+and Settings.
+
+An optional AI study-notes feature (powered by Anthropic, OpenAI, or
+Gemini — user's choice) lets the user tap "Study Notes" on any chapter
+for contextual commentary, or long-press any verse for a plain-language
+explanation. The user enters their own API key in Settings. If no key
+is configured for the active provider, the feature is invisible.
 
 ---
 
@@ -31,49 +44,61 @@ still works as a reader + Instagram gate.
 | -------------- | --------------------------------------------------- |
 | Framework      | React Native via Expo (managed workflow)             |
 | Language       | TypeScript (strict mode)                             |
-| Navigation     | `@react-navigation/native` + `@react-navigation/native-stack` |
-| Bible text     | `wldeh/bible-api` — free CDN, no auth                |
-| AI commentary  | Anthropic Messages API (claude-sonnet-4-20250514)    |
+| Navigation     | `@react-navigation/native` + `native-stack` + `bottom-tabs` |
+| Bible text     | `wldeh/bible-api` CDN (public domain) + `bolls.life` API (NIV, ESV, NKJV) |
+| AI commentary  | Anthropic / OpenAI / Gemini (multi-provider, user-selectable) |
 | Local state    | `@react-native-async-storage/async-storage`          |
-| Instagram gate | `react-native-webview` with JS injection             |
+| Instagram gate | `react-native-webview` with JS injection + `patch-package` (strips `X-Requested-With` header) |
+| App blocker    | Custom Expo Module: `UsageStatsManager` + foreground service |
+| Date picker    | `@react-native-community/datetimepicker`             |
+| Fonts          | `@expo-google-fonts/noto-serif` (Regular, Bold, Bold Italic) |
 | Target         | Android only (for now)                               |
 
 ---
 
 ## 3. ARCHITECTURE RULES — DO NOT VIOLATE
 
-These rules are the entire point of the codebase. Breaking them
-defeats the purpose of the repository pattern. Treat violations as
-P0 bugs.
-
 1. **The UI layer (screens, components, hooks) must NEVER import a
    concrete service class.** It imports only from `src/domain/` (the
    interfaces) and `src/services/factory.ts` (the factory functions).
-   The one exception is `App.tsx`, which calls `hasPlanStarted()` and
-   `startPlan()` on the `LocalReadingRepository` — this is acceptable
-   at the bootstrap layer but nowhere else.
+   Exceptions: `App.tsx` bootstrap, `ReadingScreen.tsx`,
+   `DoomGuardScreen.tsx`, `WelcomeScreen.tsx`, and `SettingsScreen.tsx`
+   cast to `LocalReadingRepository` for plan management methods
+   (`getStartDate()`, `startPlan()`, `getPlanConfig()`, etc.).
 
-2. **The `IBibleReadingService` interface must not be modified.** It is
-   the contract between the UI and the data layer. The UI gates on
-   `isReadingCompleteToday()` and nothing else.
-
-3. **Factory functions are singletons.** All hooks and screens must
+2. **Factory functions are singletons.** All hooks and screens must
    share the same service instance for a given session. Call
    `getReadingService()`, `getScriptureProvider()`, or
    `getCommentaryService()` — do not instantiate services with `new`.
 
-4. **Scripture text is fetched, never bundled.** The app fetches
-   chapters on-demand from the CDN and caches them in AsyncStorage.
-   Do not embed any Bible text in the app bundle.
+3. **Scripture text: bundled + cached.** NIV, ESV, and NKJV are bundled
+   as local JSON files (`src/data/bibles/{niv,esv,nkjv}.json`) for
+   instant offline reading. Other translations are fetched on-demand
+   from wldeh CDN and cached in AsyncStorage + an in-memory cache.
+   An opt-in background prefetcher (`ScripturePrefetcher`) can download
+   all chapters for NIV/ESV/NKJV from bolls.life to update cached data.
 
-5. **AI commentary is always optional.** If `isAvailable()` returns
+4. **AI commentary is always optional.** If `isAvailable()` returns
    false, all AI-related UI (Study Notes button, long-press explain,
    CommentaryPanel) must be completely invisible — not disabled, not
    greyed out, but gone.
 
-6. **Dark theme only.** The app uses a warm, muted dark palette. The
+5. **Dark theme only.** The app uses a warm, muted dark palette. The
    background is `#121010`. Accent color is `#C4A97D` (warm gold).
    Do not introduce light theme or system-theme switching.
+   (Instagram WebView has its own theme setting — dark/light/system —
+   separate from the app theme.)
+
+6. **Module-level listener pattern** for shared global state hooks
+   (`useFontSize`, `useInfiniteScroll`, `useReadingMode`, `useAppBlocker`).
+   These use module-level variables + `Set<Listener>` for cross-component
+   sync, with AsyncStorage persistence.
+
+7. **Native module access via lazy require.** The `usage-monitor` Expo
+   Module is Android-only. All JS code that touches it must use a
+   try/catch lazy `require()` guarded by `Platform.OS === "android"`,
+   so the app still runs on other platforms or when the module is
+   unavailable.
 
 ---
 
@@ -103,491 +128,235 @@ Error border:      #5C2A2A
 
 ---
 
-## 5. EXISTING FILE INVENTORY
+## 5. NAVIGATION STRUCTURE
 
-All paths are relative to the project root. Every file listed below
-already exists and is substantially complete.
+```
+Root Stack (native-stack)
+  ├── Welcome          — onboarding (shown once before plan starts)
+  ├── Home             — legacy Instagram-only (after celebration)
+  ├── DoomGuard        — bottom tab navigator
+  │   ├── Today        — hub: progress, streak, VOTD, quick actions
+  │   ├── Bible        — BibleBrowserScreen (book/chapter browser)
+  │   ├── Instagram    — locked state or Instagram WebView
+  │   └── Settings     — API keys, version, font size, reading mode, etc.
+  └── Reading          — pushed on top, full screen (plan or free read)
+```
 
-### Domain layer (do not modify unless noted)
-- `src/domain/models.ts` — ChapterRef, DayEntry, ReadingPlan, Verse, Chapter, Commentary, ServiceCredentials, ServiceStatus
+**Unified tab bar**: A custom `tabBar` component renders the same bar
+everywhere. When the Instagram tab is focused and unlocked, the 4 icons
+swap to Instagram navigation (Home, DoomGuard, Messages, Profile) which
+communicate with the WebView via `igNavBridge.ts`. No double-navbar.
+
+---
+
+## 6. FILE INVENTORY
+
+All paths are relative to the project root.
+
+### Domain layer
+- `src/domain/models.ts` — ChapterRef, DayEntry, ReadingPlan, Verse, Chapter, Commentary, ReadingMode, PlanConfig, DailyReadingType
 - `src/domain/IBibleReadingService.ts` — the gate interface
 - `src/domain/IScriptureProvider.ts` — fetch Bible text
 - `src/domain/ICommentaryService.ts` — AI commentary
 
 ### Data
-- `src/data/reading-plan.ts` — generates 365-day plan from book metadata, exports `READING_PLAN`, `getDayEntry()`, `calculatePlanDay()`
+- `src/data/reading-plan.ts` — dynamic plan generator with verse-count balancing, dual-plan support (active + original), exports `generatePlan()`, `getActivePlan()`, `getOriginalPlan()`, `computeOriginalProgress()`, `findOriginalPlanDay()`, `calculatePlanDay()`, `BOOKS`, `TOTAL_CHAPTERS`, `findChapterIndex()`, `getChaptersFromIndex()`
+- `src/data/book-slugs.ts` — `BOOK_SLUG_TO_ID` mapping for bolls.life API
+- `src/data/red-letter.ts` — red-letter verse data for Jesus's words
+
+### Storage
+- `src/storage/keys.ts` — all AsyncStorage keys (including `PLAN_CONFIG`, `EXTRA_READING`) + `AIProviderType`
 
 ### Services
-- `src/services/factory.ts` — singleton factory for all 3 services
-- `src/services/local/LocalReadingRepository.ts` — AsyncStorage completion tracking
-- `src/services/scripture/BibleAPIClient.ts` — wldeh/bible-api CDN fetcher
-- `src/services/commentary/ClaudeCommentaryService.ts` — Anthropic API caller
+- `src/services/factory.ts` — singleton factory for all services (default NIV)
+- `src/services/local/LocalReadingRepository.ts` — AsyncStorage completion tracking, dual-plan management (active + original), read-ahead via `recordExtraReading()`
+- `src/services/local/StreakTracker.ts` — consecutive-day streak tracking
+- `src/services/scripture/BibleAPIClient.ts` — dual-source fetcher (wldeh CDN + bolls.life API), cache v6, in-memory cache
+- `src/services/scripture/ScripturePrefetcher.ts` — background prefetcher: downloads all NIV/ESV/NKJV chapters, resumable, progress tracking
+- `src/services/commentary/AICommentaryService.ts` — multi-provider AI (Anthropic/OpenAI/Gemini)
+- `src/services/commentary/ClaudeCommentaryService.ts` — legacy (kept for reference)
+
+### Native Modules
+- `modules/usage-monitor/expo-module.config.json` — Expo Module config (Android only)
+- `modules/usage-monitor/src/index.ts` — TypeScript bindings for UsageMonitor native module
+- `modules/usage-monitor/android/build.gradle.kts` — Android build config
+- `modules/usage-monitor/android/src/main/AndroidManifest.xml` — permissions + foreground service declaration
+- `modules/usage-monitor/android/src/main/java/expo/modules/usagemonitor/UsageMonitorModule.kt` — Expo Module (JS bridge: permissions, start/stop, reading state sync)
+- `modules/usage-monitor/android/src/main/java/expo/modules/usagemonitor/AppMonitorService.kt` — foreground service: polls UsageStatsManager, launches DoomGuard when blocked app detected
 
 ### Hooks
-- `src/hooks/useBibleReading.ts` — gate hook: isComplete, plan, markComplete
-- `src/hooks/useScripture.ts` — fetches chapter text (**HAS A BUG — see Task 3**)
+- `src/hooks/useAppBlocker.ts` — app blocker feature hook (module-level listener, permission check, service control)
+- `src/hooks/useBibleReading.ts` — gate hook: isComplete, plan, markComplete (syncs to native monitor)
+- `src/hooks/useScripture.ts` — fetches chapter text (stable deps via refsKey)
 - `src/hooks/useCommentary.ts` — fetches AI commentary
+- `src/hooks/useStreak.ts` — streak data
+- `src/hooks/useFontSize.ts` — font size preference (module-level listener)
+- `src/hooks/useInfiniteScroll.ts` — infinite scroll toggle (default: enabled)
+- `src/hooks/useReadingMode.ts` — reading mode (on-track/catching-up/just-read)
+- `src/hooks/usePlanData.ts` — plan + completion combined data
+- `src/hooks/usePrefetch.ts` — scripture prefetch progress and controls
+
+### Navigation
+- `src/navigation/AppNavigator.tsx` — root stack + bottom tabs + unified custom tab bar
+- `src/navigation/igNavBridge.ts` — module-level bridge for Instagram WebView ↔ tab bar
 
 ### Screens
-- `src/screens/HomeScreen.tsx` — gate logic: ReadingScreen or InstagramWebView
-- `src/screens/ReadingScreen.tsx` — Bible reader with scroll tracking
-- `src/screens/SettingsScreen.tsx` — API key, version picker, reset
+- `src/screens/WelcomeScreen.tsx` — multi-step onboarding (mode selection → mode config → begin). Also used when switching reading mode from Settings (skips intro)
+- `src/screens/HomeScreen.tsx` — legacy Instagram-only (used after celebration)
+- `src/screens/DoomGuardScreen.tsx` — Today hub: progress bar, streak, VOTD (with translation), quick read, missed days
+- `src/screens/BibleBrowserScreen.tsx` — book/chapter browser for free reading
+- `src/screens/InstagramTabScreen.tsx` — Instagram WebView (dm-only or full mode based on reading completion)
+- `src/screens/ReadingScreen.tsx` — Bible reader (plan mode + free read, infinite scroll, chapter arrows)
+- `src/screens/CelebrationScreen.tsx` — post-completion celebration
+- `src/screens/PlanViewerScreen.tsx` — plan browser with toggle between Original Plan and Catch-Up Plan views (catch-up mode only)
+- `src/screens/SettingsScreen.tsx` — app blocker, multi-provider AI, version picker, font size, reading mode, IG theme, infinite scroll
+- `src/screens/VerseOfDayScreen.tsx` — standalone VOTD screen (unused, VOTD is now in DoomGuardScreen)
 
 ### Components
-- `src/components/InstagramWebView.tsx` — WebView with injection
-- `src/components/VerseList.tsx` — renders verses, supports long-press
+- `src/components/InstagramWebView.tsx` — WebView with JS injection, no bottom nav (handled by unified tab bar)
+- `src/components/VerseList.tsx` — inline paragraph verses, superscript numbers, section headings, red-letter, Noto Serif font
 - `src/components/CommentaryPanel.tsx` — slide-up AI notes drawer
 - `src/components/ChapterNav.tsx` — horizontal chapter tab bar
+- `src/components/ProgressBar.tsx` — reusable gold progress bar
 
 ### WebView
-- `src/webview/instagram-inject.ts` — JS injection string
+- `src/webview/instagram-inject.ts` — JS injection: hides IG nav, blocks Reels, dismisses "Use the app" banners, dark mode via colorScheme CSS property + meta tag
+
+### Patches
+- `patches/react-native-webview+13.16.0.patch` — strips `X-Requested-With` header from WebView requests so Instagram doesn't block the embedded browser (applied via `patch-package` postinstall)
 
 ### Entry
-- `App.tsx` — bootstrap, simple state-based screen switcher (**needs replacement — see Task 2**)
+- `App.tsx` — bootstrap: font loading, plan state, initial route logic, NavigationContainer
 
 ---
 
-## 6. KNOWN BUGS — FIX THESE FIRST
+## 7. KEY IMPLEMENTATION DETAILS
 
-### BUG 1: useScripture infinite re-render loop
-**File**: `src/hooks/useScripture.ts`
-**Problem**: The `refs` parameter is an array of objects. Arrays create
-a new reference on every render, so the `useCallback` dependency on
-`refs` causes `load` to be recreated every render, which triggers the
-`useEffect`, which causes a re-render, which creates a new `refs`
-reference... infinite loop.
-**Fix**: Serialize `refs` into a stable string key for the dependency
-array. Example:
-```typescript
-const refsKey = JSON.stringify(refs.map(r => `${r.book}:${r.chapter}`));
+### Bible API (BibleAPIClient.ts)
+- **Two sources**: wldeh CDN for public-domain translations (en-kjv, en-bsb, en-web, en-asv, en-bbe, en-ylt), bolls.life API for NIV/ESV/NKJV
+- **Cache version**: 7 (bump to invalidate stale data)
+- **Two-tier cache**: In-memory `Map` (instant, session-scoped) + AsyncStorage (persistent across restarts)
+- **Heading detection**: Explicit `<h2-5>` and `<b>` HTML tags always accepted. `<br/>` heuristic uses two-level check: (1) chapter-level — if > 65% of verses have `<br/>`, it's a poetry chapter and `<br/>` headings are skipped; (2) verse-level — `looksLikeHeading()` filters out poetry line breaks (commas, conjunctions, long sentences).
+- **Default version**: NIV
+- **Background prefetch**: `ScripturePrefetcher` is opt-in — user must tap "Start Download" in Settings. Downloads all 1,189 chapters for NIV, ESV, and NKJV from bolls.life. Rate-limited (150ms between fetches), resumable (progress persisted in AsyncStorage), shows progress in Settings. NIV/ESV/NKJV are also bundled as local JSON so the app works offline without prefetching.
 
-const load = useCallback(async () => {
-  // ... existing logic
-}, [refsKey, provider]);  // <-- use refsKey instead of refs
+### Fonts (VerseList.tsx)
+- `NotoSerif_400Regular` — body text
+- `NotoSerif_700Bold` — (available but not currently used standalone)
+- `NotoSerif_700Bold_Italic` — section headings
+- **Android**: font weight/style baked into family name. Do NOT combine `fontFamily: "NotoSerif_700Bold"` with `fontWeight: "700"`.
+- **iOS**: Uses "Georgia" with explicit weight/style inline.
 
-useEffect(() => {
-  load();
-}, [load]);
-```
-BUT: `load` still closes over `refs` so it needs access to the actual
-array. The simplest fix is to use a ref:
-```typescript
-const refsRef = useRef(refs);
-refsRef.current = refs;
-const refsKey = JSON.stringify(refs.map(r => `${r.book}:${r.chapter}`));
+### Onboarding (WelcomeScreen.tsx)
+- **Multi-step flow**: Intro → Mode selection → Mode-specific config → Begin.
+- **On Track mode**: Choose duration (6mo, 1yr, 2yr, custom days). Generates
+  `generatePlan(days, 0)` — whole Bible spread over chosen days.
+- **Catching Up mode**: Pick last chapter read (book/chapter grid, or "Haven't
+  read any"). Pick start date (optional, defaults to today) and end date via
+  native `DateTimePicker` (`@react-native-community/datetimepicker`). "By Dec
+  31st" button auto-fills end date. Shows computed days + chapters/day.
+  `totalDays = startDate→endDate (inclusive)`, `catchUpDays = today→endDate`.
+- **Just Read mode**: Verse of the Day or Chapter of the Day.
+- When switching mode from Settings, navigates to Welcome with
+  `switchMode=true` (skips intro step).
 
-const load = useCallback(async () => {
-  const currentRefs = refsRef.current;
-  if (currentRefs.length === 0) { ... }
-  // use currentRefs throughout
-}, [refsKey, provider]);
-```
+### Dual-Plan Architecture (Catch-Up Mode)
+- **Two plans** managed by `reading-plan.ts` module-level variables:
+  - `originalPlan`: Standard 365-day whole-Bible plan (`generatePlan(365, 0)`).
+    Used for progress tracking — maps chapter indices to original plan days.
+  - `activePlan`: The expedited catch-up plan (`generatePlan(catchUpDays,
+    startChapterIndex)`). Used for daily reading assignments.
+- **Progress bar** (DoomGuardScreen): `completedDays / totalDays` where
+  `completedDays = computeOriginalProgress(chaptersRead)` and `totalDays` is
+  from `PlanConfig.totalDays` (original plan total, e.g. 365). Progress
+  increases as the user completes catch-up reading.
+- **Day X of Y header** (DoomGuardScreen): Shows catch-up plan position, e.g.
+  "Day 1 of 277" where 277 = `PlanConfig.catchUpDays`.
+- **Today's reading**: From the catch-up plan at the current catch-up day index.
+- **PlanConfig** fields: `mode`, `totalDays` (original), `startChapterIndex`,
+  `catchUpDays` (expedited plan length), `dailyType` (just-read only),
+  `originalTotalDays`.
+- **Read-ahead**: `recordExtraReading()` advances `startChapterIndex` and
+  regenerates the catch-up plan with fewer remaining chapters. Original plan
+  stays fixed. `computeOriginalProgress` with updated chapter count gives
+  higher completion.
+- **Plan Viewer**: Toggle between "Original Plan" (365-day) and "Catch-Up Plan"
+  views. Both show all days with completion checkmarks and highlight current day.
 
-### BUG 2: No way to reach Settings screen
-**File**: `App.tsx`, `src/screens/HomeScreen.tsx`, `src/screens/ReadingScreen.tsx`
-**Problem**: `App.tsx` has a `screen` state with "home" | "settings",
-but there is no UI element anywhere that calls `setScreen("settings")`.
-The `HomeScreen` and `ReadingScreen` components have no props or
-callbacks for navigating to settings. The Settings screen is
-unreachable.
-**Fix**: This gets resolved in Task 2 (react-navigation), which
-replaces the state-based switcher entirely.
+### ReadingScreen modes
+- **Plan mode** (`dayNumber > 0`): shows day header, chapter tabs/arrows, Mark Complete button. Infinite scroll loads all chapters connected.
+- **Free read** (`dayNumber === -1`): bottom nav bar with ← Book Ch → arrows. Infinite scroll loads entire book, scrolls to initial chapter. Arrows scroll between chapters within book; at boundaries navigate to prev/next book.
+- Day label format: `"Day N: Chapter List"` (colon separator)
 
-### BUG 3: API key storage constant duplicated
-**File**: `App.tsx` line 20, `src/screens/SettingsScreen.tsx` line 13
-**Problem**: Both files define `const API_KEY_STORAGE = "@doomguard/anthropicApiKey"` independently. If one changes, the other won't.
-**Fix**: Move this constant to `src/storage/keys.ts` (a new file) and
-import it in both places.
+### Instagram WebView
+- **X-Requested-With header patch**: Android WebView sends `X-Requested-With: <package>` on
+  every request, which Instagram uses to fingerprint and block embedded WebViews. Fixed via
+  `patch-package` on `react-native-webview`:
+  - `RNCWebViewManagerImpl.kt`: `WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())` (AndroidX WebKit API, for supported devices).
+  - `RNCWebViewClient.java`: `shouldInterceptRequest` override strips the header from all
+    sub-resource GET requests via `HttpURLConnection` proxy. Main frame requests are skipped
+    (the WebView handles those natively to preserve TLS session/cookie state).
+  - Patch file: `patches/react-native-webview+13.16.0.patch`. Applied via `postinstall` script.
+- **Two modes** controlled by `mode` prop on `InstagramWebView`:
+  - `"dm-only"`: Always starts at `instagram.com/` (direct `/direct/inbox/` URL returns
+    "page not available" in dev builds). A 500ms `setInterval` detects when the feed has
+    loaded (title is not the error page, not on login), then does a one-time client-side
+    JS redirect to `/direct/inbox/`. The inbox "Back" button (SVG with `aria-label="Back"`)
+    is hidden via tagging + CSS to prevent navigating back to the feed.
+  - `"full"`: Loads `instagram.com/`. Reels blocked; Feed, DMs, Profile all accessible.
+- `InstagramTabScreen` always renders the WebView — passes `mode="dm-only"` when reading incomplete, `mode="full"` when complete. No locked screen.
+- **"Use the app" banner dismissal**: `dismissAppBanners()` in `instagram-inject.ts` clicks
+  "Not Now" buttons, hides fixed/absolute overlays containing "Use the app" text, and removes
+  banner elements via CSS selectors. Runs every 500ms + on MutationObserver.
+- Unified tab bar: same bar height everywhere. When Instagram is focused+unlocked (full mode only), icons swap to IG nav (Home, DoomGuard, Messages, Profile) via `igNavBridge.ts`.
+- WebView theme: `document.documentElement.style.colorScheme` + meta tag for `prefers-color-scheme` override.
+- Instagram's own bottom nav is hidden via JS injection in both modes. `hideInstagramNav()`
+  re-enforces hiding on every cycle (Instagram SPA can recreate nav elements).
 
-### BUG 4: SettingsScreen imports concrete class
-**File**: `src/screens/SettingsScreen.tsx` line 11
-**Problem**: `import { LocalReadingRepository } from "../services/local/LocalReadingRepository"` — this violates Architecture Rule 1.
-The screen casts `getReadingService() as LocalReadingRepository` to
-call `resetProgress()`.
-**Fix**: Add `resetProgress(): Promise<void>` to the
-`IBibleReadingService` interface. Then the SettingsScreen can call
-`getReadingService().resetProgress()` without importing any concrete
-class. Update `LocalReadingRepository` to fulfill the new method (it
-already has it — just add it to the interface).
+### App Blocker (UsageMonitor module)
+- **Approach**: Foreground service polls `UsageStatsManager` every 2s to detect foreground app.
+- **Gate logic**: If a blocked app (default: `com.instagram.android`) is in foreground AND today's reading is NOT complete → launch DoomGuard to front.
+- **Reading state sync**: `useBibleReading` calls `UsageMonitor.setReadingComplete()` whenever completion state changes. The native service reads from SharedPreferences (`doomguard_monitor` prefs, key `reading_complete_date` = ISO date string).
+- **Permissions required**: `PACKAGE_USAGE_STATS` (user must grant in Android Settings > Usage Access), `FOREGROUND_SERVICE`, `POST_NOTIFICATIONS`.
+- **Foreground notification**: Low-importance persistent notification ("DoomGuard active — Protecting you from distractions") on channel `doomguard_monitor`.
+- **Service lifecycle**: Started/stopped via `UsageMonitor.startMonitoring()`/`stopMonitoring()`. Uses `START_STICKY` to survive process death. `useAppBlocker` hook auto-restarts service on app launch if enabled.
+- **Cooldown**: The service uses a 5s `RECENT_THRESHOLD_MS` window to detect the foreground app, avoiding re-triggering while DoomGuard is already in front.
 
-### BUG 5: BibleAPIClient book slugs may not match wldeh API
-**File**: `src/services/scripture/BibleAPIClient.ts`, `src/data/reading-plan.ts`
-**Problem**: The reading plan uses slugs like `"1-samuel"`,
-`"song-of-solomon"`. The wldeh/bible-api CDN may use different slugs.
-**Fix**: After scaffolding the project (Task 1), test-fetch a few
-chapters using curl to verify the exact slugs. If they differ, create
-a mapping table in `src/data/book-slugs.ts` and use it in both the
-reading plan generator and the BibleAPIClient. Known risk areas:
-numbered books (`1-samuel` vs `1samuel` vs `1_samuel`), Song of
-Solomon (`song-of-solomon` vs `songs` vs `song_of_songs`), and
-Psalms (`psalms` vs `psalm`).
-
-Run this test:
-```bash
-curl -s "https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-kjv/books/genesis/chapters/1.json" | head -c 200
-curl -s "https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-kjv/books/1-samuel/chapters/1.json" | head -c 200
-curl -s "https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-kjv/books/song-of-solomon/chapters/1.json" | head -c 200
-curl -s "https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-kjv/books/psalms/chapters/1.json" | head -c 200
-```
-If any return 404, fetch the books listing:
-```bash
-curl -s "https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/en-kjv/books/" | python3 -m json.tool | head -80
-```
-Then update the `key` fields in `BOOKS` array in `reading-plan.ts`
-to match.
-
----
-
-## 7. TASK LIST — EXECUTE IN ORDER
-
-### TASK 1: Scaffold the Expo project
-
-```bash
-npx create-expo-app DoomGuard --template blank-typescript
-cd DoomGuard
-```
-
-Copy all files from the provided `src/` directory into `DoomGuard/src/`.
-Copy `App.tsx` into `DoomGuard/App.tsx` (overwriting the generated one).
-
-Install dependencies:
-```bash
-npx expo install react-native-webview
-npx expo install @react-native-async-storage/async-storage
-npx expo install react-native-screens react-native-safe-area-context
-npm install @react-navigation/native @react-navigation/native-stack
-```
-
-Update `tsconfig.json` to enable strict mode:
-```json
-{
-  "extends": "expo/tsconfig.base",
-  "compilerOptions": {
-    "strict": true
-  }
-}
-```
-
-Update `app.json`:
-```json
-{
-  "expo": {
-    "name": "DoomGuard",
-    "slug": "doomguard",
-    "version": "1.0.0",
-    "orientation": "portrait",
-    "icon": "./assets/icon.png",
-    "scheme": "doomguard",
-    "userInterfaceStyle": "dark",
-    "platforms": ["android"],
-    "android": {
-      "adaptiveIcon": {
-        "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#121010"
-      },
-      "package": "com.doomguard.app"
-    },
-    "plugins": []
-  }
-}
-```
-
-Verify it compiles:
-```bash
-npx expo start
-# or
-npx tsc --noEmit
-```
-
-### TASK 2: Add react-navigation and fix screen routing
-
-**Goal**: Replace the state-based screen switcher in `App.tsx` with a
-proper navigation stack. Add a Settings gear icon to the
-ReadingScreen and to the Instagram WebView header.
-
-**2a.** Create `src/navigation/AppNavigator.tsx`:
-```
-Stack with 3 screens:
-  - "Home" → HomeScreen (no header, it's the gate)
-  - "Reading" → ReadingScreen (header with title + gear icon)
-  - "Settings" → SettingsScreen (header with back arrow)
-```
-But wait — the HomeScreen currently renders either ReadingScreen or
-InstagramWebView inline. That's fine. Keep HomeScreen as the root
-and just add a way to get to Settings.
-
-**Approach**: Add an `onOpenSettings` callback prop to HomeScreen. In
-HomeScreen, pass it down to ReadingScreen and show it as a gear icon
-in the Instagram WebView overlay. In App.tsx (now the navigator),
-use `navigation.navigate("Settings")` when the callback fires.
-
-Actually, the cleanest approach:
-1. `App.tsx` becomes a `NavigationContainer` with a native stack.
-2. Screens: `Home` (HomeScreen), `Settings` (SettingsScreen).
-3. HomeScreen gets a floating gear icon (top-right) that navigates
-   to Settings. This icon appears in both the reading state AND the
-   Instagram state.
-4. Remove the `onBack` prop from SettingsScreen — navigation handles
-   the back button.
-
-**2b.** Rewrite `App.tsx`:
-- Wrap in `NavigationContainer`
-- Define the stack with `Home` and `Settings`
-- Move bootstrap logic (API key restoration, plan auto-start) into
-  a `useEffect` inside App, before rendering the navigator
-- Pass `navigation` to HomeScreen via the stack
-
-**2c.** Update `HomeScreen.tsx`:
-- Accept `navigation` prop (from react-navigation)
-- Add a floating gear icon (absolute positioned, top-right) that
-  calls `navigation.navigate("Settings")`
-- The gear icon must appear on top of BOTH ReadingScreen and
-  InstagramWebView
-
-**2d.** Update `SettingsScreen.tsx`:
-- Remove the `onBack` prop and the manual back button
-- Remove the `import { LocalReadingRepository }` (Bug 4 fix)
-- Use `navigation.goBack()` if needed, but the stack gives a free
-  back button
-
-### TASK 3: Fix all known bugs
-
-Fix bugs 1–5 as described in Section 6 above.
-
-Create `src/storage/keys.ts`:
-```typescript
-export const STORAGE_KEYS = {
-  COMPLETED_DAYS: "@doomguard/completedDays",
-  START_DATE: "@doomguard/planStartDate",
-  ANTHROPIC_API_KEY: "@doomguard/anthropicApiKey",
-  SCRIPTURE_CACHE_PREFIX: "@scripture/",
-  COMMENTARY_CACHE_PREFIX: "@commentary/",
-} as const;
-```
-Update all files that hardcode these strings to import from here:
-`App.tsx`, `SettingsScreen.tsx`, `LocalReadingRepository.ts`,
-`BibleAPIClient.ts`, `ClaudeCommentaryService.ts`.
-
-### TASK 4: Verify and fix Bible API book slugs
-
-Run the curl commands from Bug 5. If any slug doesn't match, create
-`src/data/book-slugs.ts` with a mapping. The reading-plan.ts
-generator and BibleAPIClient must use consistent slugs.
-
-If the API uses different slug conventions, update the `key` field
-in every entry of the `BOOKS` array in `reading-plan.ts`.
-
-This is a blocking task — if the slugs are wrong, the entire reading
-experience breaks with 404s.
-
-### TASK 5: Add an onboarding / welcome screen
-
-**File to create**: `src/screens/WelcomeScreen.tsx`
-
-Show this screen only once, before the plan starts. It should:
-1. Display the app name "DoomGuard" and a brief tagline
-2. Explain the concept: "Read the Bible → Unlock Instagram"
-3. Briefly describe the plan: "365 days. ~3 chapters per day."
-4. Have a "Begin My Journey" button that calls
-   `LocalReadingRepository.startPlan()` and navigates to Home
-5. Optionally let the user choose a Bible version (default KJV)
-
-Add this to the navigation stack. Check `hasPlanStarted()` in App.tsx
-bootstrap — if false, show Welcome as the initial route instead of
-Home.
-
-### TASK 6: Add a celebration / transition screen
-
-**File to create**: `src/screens/CelebrationScreen.tsx`
-
-When the user taps "Mark Complete" in ReadingScreen, briefly show a
-celebration before unlocking Instagram. This screen should:
-1. Display a congratulatory message ("Today's reading: complete!")
-2. Show the user's streak (consecutive days completed)
-3. Auto-transition to Instagram after 2–3 seconds, OR let the user
-   tap "Open Instagram" immediately
-
-Integrate this into the HomeScreen flow: after `markComplete()` is
-called, show CelebrationScreen for 2.5 seconds, then show
-InstagramWebView.
-
-### TASK 7: Add streak tracking
-
-**File to create**: `src/services/local/StreakTracker.ts`
-
-Streak logic:
-- A "streak" is the number of consecutive days the user has completed
-  their reading, ending with today or yesterday.
-- Persisted in AsyncStorage under `@doomguard/streakData`:
-  ```json
-  {
-    "currentStreak": 12,
-    "longestStreak": 34,
-    "lastCompletedDate": "2026-03-17"
-  }
-  ```
-- When a day is marked complete, update the streak. If
-  `lastCompletedDate` is yesterday, increment `currentStreak`. If
-  it's today (already completed), do nothing. If it's older, reset
-  `currentStreak` to 1.
-- Expose via a `useStreak()` hook.
-- Display in CelebrationScreen and optionally in the ReadingScreen
-  day header.
-
-### TASK 8: Offline error handling
-
-**BibleAPIClient.ts**: If `fetch()` fails (network error), catch it
-and return a user-friendly error. In the ReadingScreen, display a
-retry button and the message "You're offline. Connect to the internet
-to load today's reading." If the chapter was previously cached, it
-will load from AsyncStorage automatically (this already works).
-
-**ClaudeCommentaryService.ts**: If the API call fails, catch and
-display the error in CommentaryPanel. The error state is already
-wired — just make sure the catch blocks return clear messages.
-
-**InstagramWebView.tsx**: If the WebView can't load Instagram
-(offline), show a fallback message instead of a blank screen. Use
-the WebView `onError` and `renderError` props.
-
-### TASK 9: SettingsScreen improvements
-
-**Active version indicator**: The Bible version picker should show
-which version is currently selected. Store the selected version in
-AsyncStorage under `@doomguard/bibleVersion`. Load it on app
-bootstrap. Pass it to the BibleAPIClient via `setVersion()`.
-
-**Version display names**: Instead of showing raw slugs like "en-kjv",
-show friendly names:
-```
-en-kjv  → King James Version (KJV)
-en-web  → World English Bible (WEB)
-en-asv  → American Standard Version (ASV)
-en-bbe  → Bible in Basic English (BBE)
-en-ylt  → Young's Literal Translation (YLT)
-```
-
-**Font size control**: Add a font size slider (or Small / Medium /
-Large toggle) that controls the verse text size in VerseList. Store
-the preference in AsyncStorage. Use a React context or a simple
-global-state hook to share it with VerseList.
-
-### TASK 10: Polish and UX improvements
-
-**10a. Splash screen**: Use `expo-splash-screen` to show the app
-icon on the `#121010` background while bootstrap is loading.
-```bash
-npx expo install expo-splash-screen
-```
-
-**10b. Haptic feedback**: When the user marks a day complete, fire a
-light haptic. Use `expo-haptics`:
-```bash
-npx expo install expo-haptics
-```
-Call `Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)`
-in the `markComplete` handler.
-
-**10c. Reading progress persistence**: If the user closes the app
-mid-reading and reopens it, the `readChapters` set in ReadingScreen
-is lost (it's local state). This is acceptable for v1 — do NOT add
-this to scope. Just note it as a known limitation.
-
-**10d. Instagram header overlay**: When the InstagramWebView is
-showing, overlay a thin bar at the top with: "DoomGuard" text on the
-left, a gear icon on the right (for settings), and the user's
-current streak. This bar should be semi-transparent dark so it
-doesn't obscure Instagram content much.
-
-### TASK 11: Build and test on Android
-
-```bash
-# Development build
-npx expo run:android
-
-# Or create a preview APK
-eas build --platform android --profile preview
-```
-
-Test the following flows:
-1. Fresh install → Welcome screen → Begin → ReadingScreen
-2. Read all 3 chapters → Mark Complete → Celebration → Instagram
-3. Reels tab is hidden in Instagram
-4. Explore tab is hidden in Instagram  
-5. Navigating to instagram.com/reels/ is blocked
-6. Settings → enter API key → return → long-press verse → explanation
-7. Settings → Study Notes → commentary panel appears
-8. Settings → change Bible version → reading updates
-9. Settings → Reset Progress → confirm → back to Welcome
-10. Close app → reopen → today still shows as complete → Instagram
-11. Next day → reading is locked again → new chapters
-12. Offline → reading shows cached chapters or retry button
-13. Offline → Instagram shows error, not blank screen
+### Verse of the Day
+- Fetched from `beta.ourmanna.com/api/v1/get?format=json&order=daily`
+- Shows translation (e.g., "NIV") from API response `verse.details.version`
+- Displayed on DoomGuardScreen (Today tab)
 
 ---
 
-## 8. FILES TO CREATE (that don't exist yet)
+## 8. CONVENTIONS
 
-| File                                     | Created in |
-| ---------------------------------------- | ---------- |
-| `src/storage/keys.ts`                    | Task 3     |
-| `src/navigation/AppNavigator.tsx`        | Task 2     |
-| `src/screens/WelcomeScreen.tsx`          | Task 5     |
-| `src/screens/CelebrationScreen.tsx`      | Task 6     |
-| `src/services/local/StreakTracker.ts`    | Task 7     |
-| `src/hooks/useStreak.ts`                 | Task 7     |
-| `src/hooks/useFontSize.ts`              | Task 9     |
-| `src/data/book-slugs.ts`                | Task 4 (if needed) |
+- Functional components only. No class components.
+- All async work through the service layer via hooks.
+- `useCallback` for all event handlers passed as props.
+- `StyleSheet.create()` for all styles (dynamic values inline only).
+- No `console.log` in production code except in catch blocks.
+- Commit messages: imperative mood, < 72 characters.
 
 ---
 
-## 9. DEPENDENCIES TO INSTALL
+## 9. KNOWN LIMITATIONS (v1)
 
-```bash
-# Core (Task 1)
-npx expo install react-native-webview
-npx expo install @react-native-async-storage/async-storage
-npx expo install react-native-screens
-npx expo install react-native-safe-area-context
-
-# Navigation (Task 2)
-npm install @react-navigation/native @react-navigation/native-stack
-
-# Polish (Task 10)
-npx expo install expo-splash-screen
-npx expo install expo-haptics
-```
-
----
-
-## 10. CONVENTIONS
-
-- Functional components only. No class components in the UI layer.
-- All async work goes through the service layer, accessed via hooks.
-  Components never call `fetch()` directly.
-- Use `useCallback` for all event handlers passed as props.
-- Use `StyleSheet.create()` for all styles. No inline style objects
-  except for dynamic values (e.g., `width: \`${progress}%\``).
-- Imports: domain types first, then services/hooks, then components,
-  then React Native, then React.
-- Commit messages: imperative mood, < 72 characters. Examples:
-  "Fix useScripture infinite re-render loop",
-  "Add react-navigation stack with Settings screen".
-- No console.log in production code except in catch blocks for
-  non-fatal errors. Use `__DEV__ && console.log(...)` for debug logs.
-
----
-
-## 11. WHAT SUCCESS LOOKS LIKE
-
-The app is shippable when:
-1. `npx tsc --noEmit` reports zero errors
-2. The app builds and runs on an Android emulator or device
-3. All 13 test flows in Task 11 pass
-4. No concrete service class is imported outside of `factory.ts` and
-   `App.tsx` bootstrap
-5. The Bible API slugs are verified and every day's reading loads
-6. AI commentary works when an API key is configured
-7. AI features are invisible when no key is configured
-8. Instagram Reels and Explore are hidden
-9. Navigation to /reels/ is blocked at all layers
+1. **Reading progress persistence**: If the user closes mid-reading,
+   the `readChapters` set in ReadingScreen is lost (local state only).
+2. **ReadingScreen imports concrete class**: `LocalReadingRepository`
+   is imported for `getStartDate()` — ideally should be on the interface.
+   Also imported by `DoomGuardScreen`, `WelcomeScreen`, and `SettingsScreen`
+   for plan management.
+3. **VerseOfDayScreen unused**: VOTD is now embedded in DoomGuardScreen.
+   The standalone screen file can be removed.
+4. **App blocker requires manual permission grant**: User must navigate
+   to Android Settings > Usage Access and toggle the permission. There is
+   no way to grant it programmatically.
+5. **App blocker cannot truly hide Instagram**: The real Instagram app
+   remains in the launcher. The blocker intercepts it when opened but
+   the user must choose not to disable the blocker. This is an
+   accountability tool, not a hard lock.
+6. **Foreground service battery impact**: Polling every 2s is lightweight
+   but adds a persistent notification. Future optimization: use
+   `UsageEvents` API for event-driven detection instead of polling.

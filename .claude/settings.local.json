@@ -34,7 +34,8 @@
       "Bash(curl -s -w \"\\\\nHTTP_STATUS: %{http_code}\" \"https://bolls.life/get/NIV/1/1/\")",
       "Bash(curl -s \"https://bolls.life/get-books/NIV/\")",
       "Bash(find /Users/jaydenl/Dev/StrikeEm/DoomGuard -name *.test.ts -o -name *.test.tsx)",
-      "WebFetch(domain:www.instagram.com)"
+      "WebFetch(domain:www.instagram.com)",
+      "WebFetch(domain:support.google.com)"
     ]
   }
 }

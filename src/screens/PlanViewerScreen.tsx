@@ -1,7 +1,8 @@
 // src/screens/PlanViewerScreen.tsx
 // ---------------------------------------------------------
-// Full 365-day reading plan browser with completion status.
-// Each day has a dropdown button showing individual chapters.
+// Reading plan browser with completion status.
+// For catch-up mode, shows a toggle between the original
+// 365-day plan and the expedited catch-up plan.
 // ---------------------------------------------------------
 
 import React, { useCallback, useRef, useEffect, useState } from "react";
@@ -14,23 +15,38 @@ import { usePlanData } from "../hooks/usePlanData";
 import type { PlanDayInfo } from "../hooks/usePlanData";
 import { ProgressBar } from "../components/ProgressBar";
 
+type PlanTab = "catchup" | "original";
+
 export function PlanViewerScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const { planDays, completedCount, todayIndex, loading } = usePlanData();
+  const {
+    planDays,
+    originalDays,
+    completedCount,
+    todayIndex,
+    originalTodayIndex,
+    displayTotal,
+    isCatchUpMode,
+    loading,
+  } = usePlanData();
   const listRef = useRef<FlatList<PlanDayInfo>>(null);
   const [expandedDay, setExpandedDay] = useState<number | null>(null);
+  const [activeTab, setActiveTab] = useState<PlanTab>("catchup");
 
-  // Auto-scroll to today on mount
+  const activeDays = activeTab === "original" ? originalDays : planDays;
+  const activeIndex = activeTab === "original" ? originalTodayIndex : todayIndex;
+
+  // Auto-scroll to today on mount / tab change
   useEffect(() => {
-    if (!loading && planDays.length > 0 && todayIndex >= 0) {
+    if (!loading && activeDays.length > 0 && activeIndex >= 0) {
       setTimeout(() => {
         listRef.current?.scrollToIndex({
-          index: Math.max(0, todayIndex - 2),
+          index: Math.max(0, activeIndex - 2),
           animated: false,
         });
       }, 300);
     }
-  }, [loading, planDays.length, todayIndex]);
+  }, [loading, activeDays.length, activeIndex, activeTab]);
 
   const toggleDay = useCallback((dayNumber: number) => {
     setExpandedDay((prev) => (prev === dayNumber ? null : dayNumber));
@@ -50,9 +66,12 @@ export function PlanViewerScreen() {
 
   const openDay = useCallback(
     (dayNumber: number) => {
-      navigation.navigate("Reading", { dayNumber });
+      // Only allow navigating to catch-up plan days (those can be read)
+      if (activeTab === "catchup") {
+        navigation.navigate("Reading", { dayNumber });
+      }
     },
-    [navigation]
+    [navigation, activeTab]
   );
 
   const renderItem = useCallback(
@@ -76,11 +95,10 @@ export function PlanViewerScreen() {
       return (
         <View>
           <View style={[styles.row, isToday && styles.rowToday]}>
-            {/* Status + label */}
             <TouchableOpacity
               style={styles.rowMain}
               onPress={() => openDay(entry.day)}
-              activeOpacity={0.7}
+              activeOpacity={activeTab === "catchup" ? 0.7 : 1}
             >
               <Text style={[styles.statusIcon, { color: statusColor }]}>
                 {statusIcon}
@@ -110,7 +128,6 @@ export function PlanViewerScreen() {
               </View>
             </TouchableOpacity>
 
-            {/* Dropdown toggle */}
             <TouchableOpacity
               style={styles.dropdownBtn}
               onPress={() => toggleDay(entry.day)}
@@ -128,7 +145,6 @@ export function PlanViewerScreen() {
             </TouchableOpacity>
           </View>
 
-          {/* Expanded chapter list */}
           {isExpanded && (
             <View style={styles.chapterList}>
               {entry.chapters.map((ch, idx) => (
@@ -146,7 +162,7 @@ export function PlanViewerScreen() {
                 </TouchableOpacity>
               ))}
 
-              {entry.chapters.length > 1 && (
+              {entry.chapters.length > 1 && activeTab === "catchup" && (
                 <TouchableOpacity
                   style={styles.readAllBtn}
                   onPress={() => openDay(entry.day)}
@@ -160,26 +176,51 @@ export function PlanViewerScreen() {
         </View>
       );
     },
-    [expandedDay, openDay, openChapter, toggleDay]
+    [expandedDay, openDay, openChapter, toggleDay, activeTab]
   );
 
   const keyExtractor = useCallback(
-    (item: PlanDayInfo) => String(item.entry.day),
-    []
+    (item: PlanDayInfo) => `${activeTab}-${item.entry.day}`,
+    [activeTab]
   );
 
-  const remaining = 365 - completedCount;
+  const totalDays = displayTotal > 0 ? displayTotal : planDays.length;
+  const remaining = totalDays - completedCount;
 
   return (
     <View style={styles.container}>
-      <ProgressBar completedDays={completedCount} totalDays={365} />
+      <ProgressBar completedDays={completedCount} totalDays={totalDays} />
       <Text style={styles.summary}>
         {completedCount} completed · {remaining} remaining
       </Text>
 
+      {/* Tab toggle — only for catch-up mode */}
+      {isCatchUpMode && (
+        <View style={styles.tabRow}>
+          <TouchableOpacity
+            style={[styles.tab, activeTab === "catchup" && styles.tabActive]}
+            onPress={() => { setActiveTab("catchup"); setExpandedDay(null); }}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.tabText, activeTab === "catchup" && styles.tabTextActive]}>
+              Catch-Up Plan
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tab, activeTab === "original" && styles.tabActive]}
+            onPress={() => { setActiveTab("original"); setExpandedDay(null); }}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.tabText, activeTab === "original" && styles.tabTextActive]}>
+              Original Plan
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       <FlatList
         ref={listRef}
-        data={planDays}
+        data={activeDays}
         renderItem={renderItem}
         keyExtractor={keyExtractor}
         onScrollToIndexFailed={() => {}}
@@ -193,18 +234,42 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#121010" },
   summary: {
     textAlign: "center",
-    fontSize: 12,
+    fontSize: 14,
     color: "#8B7D6B",
-    marginBottom: 8,
+    marginBottom: 10,
+  },
+  tabRow: {
+    flexDirection: "row",
+    marginHorizontal: 20,
+    marginBottom: 12,
+    backgroundColor: "#1C1814",
+    borderRadius: 10,
+    overflow: "hidden",
+  },
+  tab: {
+    flex: 1,
+    paddingVertical: 10,
+    alignItems: "center",
+  },
+  tabActive: {
+    backgroundColor: "#2D2620",
+  },
+  tabText: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#8B7D6B",
+  },
+  tabTextActive: {
+    color: "#C4A97D",
   },
   listContent: { paddingBottom: 40 },
 
   row: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: 56,
+    minHeight: 60,
     paddingHorizontal: 20,
-    paddingVertical: 8,
+    paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: "#1C1814",
   },
@@ -219,33 +284,33 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   statusIcon: {
-    width: 24,
-    fontSize: 16,
+    width: 28,
+    fontSize: 18,
     fontWeight: "700",
     textAlign: "center",
   },
   rowTextCol: {
     flex: 1,
-    marginLeft: 10,
+    marginLeft: 12,
   },
   rowDay: {
-    fontSize: 13,
+    fontSize: 15,
     fontWeight: "600",
     color: "#D4C8B8",
   },
   rowDayToday: { color: "#C4A97D" },
   rowDayDone: { color: "#8B7D6B" },
   rowLabel: {
-    fontSize: 12,
+    fontSize: 14,
     color: "#8B7D6B",
-    marginTop: 1,
+    marginTop: 2,
   },
   rowLabelToday: { color: "#C4A97D" },
   rowLabelDone: { color: "#6B5E50" },
 
   dropdownBtn: {
-    width: 36,
-    height: 36,
+    width: 40,
+    height: 40,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -259,36 +324,36 @@ const styles = StyleSheet.create({
   chapterRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 10,
-    paddingLeft: 34,
+    paddingVertical: 12,
+    paddingLeft: 40,
   },
   chapterDot: {
     color: "#4A3F34",
-    fontSize: 14,
-    marginRight: 10,
+    fontSize: 16,
+    marginRight: 12,
   },
   chapterLabel: {
     flex: 1,
-    fontSize: 14,
+    fontSize: 16,
     color: "#D4C8B8",
   },
   chapterAction: {
-    fontSize: 13,
+    fontSize: 15,
     color: "#C4A97D",
     fontWeight: "600",
   },
   readAllBtn: {
-    marginTop: 4,
-    marginBottom: 4,
-    marginLeft: 34,
+    marginTop: 6,
+    marginBottom: 6,
+    marginLeft: 40,
     backgroundColor: "#2D2620",
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    borderRadius: 8,
+    paddingVertical: 14,
+    paddingHorizontal: 20,
+    borderRadius: 10,
     alignItems: "center",
   },
   readAllText: {
-    fontSize: 13,
+    fontSize: 15,
     color: "#C4A97D",
     fontWeight: "600",
   },

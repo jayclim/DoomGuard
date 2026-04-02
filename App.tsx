@@ -6,8 +6,8 @@
 // determines initial route (Welcome / DoomGuard / Home).
 // ---------------------------------------------------------
 
-import React, { useState, useEffect } from "react";
-import { StatusBar } from "react-native";
+import React, { useState, useEffect, useRef } from "react";
+import { AppState, StatusBar } from "react-native";
 import { NavigationContainer } from "@react-navigation/native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SplashScreen from "expo-splash-screen";
@@ -15,6 +15,7 @@ import * as NavigationBar from "expo-navigation-bar";
 import { useFonts,
   NotoSerif_400Regular,
   NotoSerif_700Bold,
+  NotoSerif_700Bold_Italic,
 } from "@expo-google-fonts/noto-serif";
 import { AppNavigator } from "./src/navigation/AppNavigator";
 import type { RootStackParamList } from "./src/navigation/AppNavigator";
@@ -29,6 +30,7 @@ export default function App() {
   const [fontsLoaded] = useFonts({
     NotoSerif_400Regular,
     NotoSerif_700Bold,
+    NotoSerif_700Bold_Italic,
   });
   const [ready, setReady] = useState(false);
   const [initialRoute, setInitialRoute] = useState<keyof RootStackParamList>("Welcome");
@@ -80,13 +82,28 @@ export default function App() {
       if (!started) {
         setInitialRoute("Welcome");
       } else {
-        const complete = await readingSvc.isReadingCompleteToday();
-        setInitialRoute(complete ? "Home" : "DoomGuard");
+        setInitialRoute("DoomGuard");
       }
 
       setReady(true);
       await SplashScreen.hideAsync();
     })();
+  }, []);
+
+  // Re-hide Android navigation bar when returning from another app.
+  useEffect(() => {
+    const appStateRef = { current: AppState.currentState };
+    const sub = AppState.addEventListener("change", (nextState) => {
+      if (
+        appStateRef.current.match(/inactive|background/) &&
+        nextState === "active"
+      ) {
+        NavigationBar.setVisibilityAsync("hidden");
+        NavigationBar.setBehaviorAsync("overlay-swipe");
+      }
+      appStateRef.current = nextState;
+    });
+    return () => sub.remove();
   }, []);
 
   if (!ready || !fontsLoaded) return null;

@@ -20,7 +20,8 @@
       "package": "com.doomguard.app"
     },
     "plugins": [
-      "expo-font"
+      "expo-font",
+      "@react-native-community/datetimepicker"
     ]
   }
 }

@@ -1,13 +1,10 @@
 // src/data/reading-plan.ts
 // ---------------------------------------------------------
-// "The Bible in One Year" reading plan.
+// Dynamic reading plan generator.
 //
-// Inspired by the City Impact Church plan (YouVersion #34625):
-// Sequential Genesis-to-Revelation, with varying chapter
-// counts per day based on chapter length (verse count).
-// Shorter chapters → more per day. Longer chapters → fewer.
-//
-// Target: ~85 verses/day across 365 days (~31,102 total).
+// Generates balanced reading plans for any number of days,
+// with optional starting chapter offset (for catch-up mode).
+// Uses word counts per chapter to balance daily reading volume.
 // ---------------------------------------------------------
 
 import type { ChapterRef, DayEntry } from "../domain/models";
@@ -21,242 +18,250 @@ interface BookMeta {
   name: string;
   /** Total chapters in this book. */
   chapters: number;
-  /** Approximate verse counts per chapter (index 0 = chapter 1). */
-  verseCounts: number[];
+  /** Word counts per chapter (index 0 = chapter 1, KJV). */
+  wordCounts: number[];
 }
 
-// Verse counts sourced from KJV canon for accurate length balancing.
+// Word counts sourced from KJV text for accurate reading-time balancing.
 const BOOKS: BookMeta[] = [
   // ── Old Testament ──
   { key: "genesis", name: "Genesis", chapters: 50,
-    verseCounts: [31,25,24,26,32,22,24,22,29,32,32,20,18,24,21,16,27,33,38,18,34,24,20,67,34,35,46,22,35,43,55,32,20,31,29,43,36,30,23,23,57,38,34,34,28,34,31,22,33,26] },
+    wordCounts: [1912,1408,1464,1480,1074,1248,1244,1290,1346,1078,1292,1096,932,1266,956,904,1450,1770,2274,1038,1598,1308,1112,3734,1486,1898,2604,1322,1790,2194,2974,1702,1170,1616,1416,1796,2012,1766,1354,1254,3026,2024,2034,1798,1578,1670,2032,1318,1624,1426] },
   { key: "exodus", name: "Exodus", chapters: 40,
-    verseCounts: [22,25,22,31,23,30,25,32,35,29,10,51,22,31,27,36,16,27,25,26,36,31,33,18,40,37,21,43,46,38,18,35,23,35,35,38,29,31,43,38] },
+    wordCounts: [946,1380,1608,1868,1262,1546,1404,1980,2034,1866,676,3116,1410,1932,1454,2204,1028,1596,1424,1148,1880,1652,1792,990,1964,1968,1158,2560,2784,2054,904,2290,1424,2060,1652,1864,1540,1698,2096,1690] },
   { key: "leviticus", name: "Leviticus", chapters: 27,
-    verseCounts: [17,16,17,35,19,30,38,36,24,20,47,8,59,57,33,34,16,30,37,27,24,33,44,23,55,46,34] },
+    wordCounts: [1084,1008,1052,2372,1484,1862,2144,1992,1276,1262,2272,560,3818,3552,1868,2372,1134,1368,1936,1716,1228,1850,2500,1178,3280,2564,1960] },
   { key: "numbers", name: "Numbers", chapters: 36,
-    verseCounts: [54,34,51,49,31,27,89,26,23,36,35,16,33,45,41,50,13,32,22,29,35,41,30,25,18,65,23,31,40,16,54,42,56,29,34,13] },
+    wordCounts: [2702,1684,2628,2894,1842,1534,3926,1476,1476,1832,2276,782,1546,2430,2188,2744,710,2258,1398,1614,1964,2532,1528,1432,918,3074,1234,1608,1932,1028,2516,2104,1922,1280,2030,956] },
   { key: "deuteronomy", name: "Deuteronomy", chapters: 34,
-    verseCounts: [46,37,29,49,33,25,26,20,29,22,32,32,18,29,23,22,20,22,21,20,23,30,25,22,19,19,26,68,29,20,30,52,29,12] },
+    wordCounts: [2608,2150,1670,3046,1876,1332,1726,1148,1928,1238,1948,2196,1294,1446,1474,1506,1438,1260,1310,1420,1538,1852,1440,1468,1188,1338,1216,4312,1806,1334,2122,2834,1728,670] },
   { key: "joshua", name: "Joshua", chapters: 24,
-    verseCounts: [18,24,17,24,15,27,26,35,27,43,23,24,33,15,63,10,18,28,51,9,45,34,16,33] },
+    wordCounts: [1204,1596,1154,1472,1174,1910,1946,2488,1678,2846,1516,1010,1718,978,2128,516,1350,1560,1930,624,2110,2710,1212,2126] },
   { key: "judges", name: "Judges", chapters: 21,
-    verseCounts: [36,23,31,24,31,40,25,35,57,18,40,15,25,20,20,31,13,31,30,48,25] },
+    wordCounts: [2004,1460,1800,1584,1660,2786,1974,2132,3496,1018,2652,820,1634,1496,1448,2400,820,2150,2374,3096,1586] },
   { key: "ruth", name: "Ruth", chapters: 4,
-    verseCounts: [22,23,18,22] },
+    wordCounts: [1384,1602,1150,1348] },
   { key: "1samuel", name: "1 Samuel", chapters: 31,
-    verseCounts: [28,36,21,22,12,21,17,22,27,27,15,25,23,52,35,23,58,30,24,43,15,23,28,23,44,25,12,25,11,31,13] },
+    wordCounts: [1746,2348,1226,1620,926,1544,1076,1142,2170,1862,1034,1630,1532,3396,2012,1436,3638,1800,1432,2828,1064,1610,1750,1368,3100,1752,844,1748,902,1972,754] },
   { key: "2samuel", name: "2 Samuel", chapters: 24,
-    verseCounts: [27,32,39,12,25,23,29,18,13,19,27,31,39,33,37,23,29,33,43,26,22,51,39,25] },
+    wordCounts: [1494,1984,2412,930,1366,1578,1804,1014,830,1270,1794,2084,2526,2410,2334,1580,2022,2404,3098,1880,1742,2082,1942,1770] },
   { key: "1kings", name: "1 Kings", chapters: 22,
-    verseCounts: [53,46,28,34,18,38,51,66,28,29,43,33,34,31,34,34,24,46,21,43,29,53] },
+    wordCounts: [3182,3100,1766,1526,1112,2304,3230,4514,1732,1898,2622,2160,2352,2062,1990,2148,1442,3020,1514,3166,1868,3188] },
   { key: "2kings", name: "2 Kings", chapters: 25,
-    verseCounts: [18,25,27,44,27,33,20,29,37,36,21,21,25,29,38,20,41,37,37,21,26,20,37,20,30] },
+    wordCounts: [1402,1780,1796,2888,2128,2118,1706,2002,2572,2610,1554,1500,1662,1810,2244,1362,2550,2632,2478,1412,1542,1474,3126,1232,2086] },
   { key: "1chronicles", name: "1 Chronicles", chapters: 29,
-    verseCounts: [54,55,24,43,26,81,40,40,44,14,47,40,14,17,29,43,27,17,19,8,30,19,32,31,31,32,34,21,30] },
+    wordCounts: [1490,1826,796,1932,1422,2792,1722,1064,2048,794,2160,2240,868,754,1522,1776,1620,948,1336,688,1952,1240,1506,1114,1156,1538,1688,1788,2066] },
   { key: "2chronicles", name: "2 Chronicles", chapters: 36,
-    verseCounts: [17,18,17,22,14,42,22,18,31,19,23,16,22,15,19,14,19,34,11,37,20,12,21,27,28,23,9,27,36,27,21,33,25,33,27,23] },
+    wordCounts: [1126,1406,1074,1320,1026,3090,1576,1150,1890,1148,1024,1018,1316,928,1092,1024,978,2250,750,2456,1312,932,1634,1976,2104,1562,514,1862,2476,1878,1610,2328,1638,2634,1940,1600] },
   { key: "ezra", name: "Ezra", chapters: 10,
-    verseCounts: [11,70,13,24,17,22,28,36,15,44] },
+    wordCounts: [790,2188,1186,1734,1204,1706,1834,2058,1330,1976] },
   { key: "nehemiah", name: "Nehemiah", chapters: 13,
-    verseCounts: [11,20,32,23,19,19,73,18,38,39,36,47,31] },
+    wordCounts: [782,1448,1874,1564,1302,1238,2482,1474,2842,1346,1662,2024,2122] },
   { key: "esther", name: "Esther", chapters: 10,
-    verseCounts: [22,23,15,17,14,14,10,17,32,3] },
+    wordCounts: [1650,1742,1152,1092,1016,1086,786,1370,2098,196] },
   { key: "job", name: "Job", chapters: 42,
-    verseCounts: [22,13,26,21,27,30,21,22,35,22,20,25,28,22,35,22,16,21,29,29,34,30,17,25,6,14,23,28,25,31,40,22,33,37,16,33,24,41,30,24,34,17] },
+    wordCounts: [1426,800,1004,778,1050,1136,868,756,1208,864,780,924,860,870,1156,834,592,750,1120,1178,1182,1166,600,1054,180,450,830,990,894,1160,1574,868,1200,1370,562,1104,902,1492,1034,798,1114,956] },
   { key: "psalms", name: "Psalms", chapters: 150,
-    verseCounts: [6,12,8,8,12,10,17,9,20,18,7,8,6,7,5,11,15,50,14,9,13,31,6,10,22,12,14,9,11,12,24,11,22,22,28,12,40,22,13,17,13,11,5,26,17,11,9,14,20,23,19,9,6,7,23,13,11,11,17,12,8,12,11,10,13,20,7,35,36,5,24,20,28,23,10,12,20,72,13,19,16,8,18,12,13,17,7,18,52,17,16,15,5,23,11,13,12,9,9,5,8,28,22,35,45,48,43,13,31,7,10,10,9,8,18,19,2,29,176,7,8,9,4,8,5,6,5,6,8,8,3,18,3,3,21,26,9,8,24,13,10,7,12,15,21,10,20,14,9,6] },
+    wordCounts: [272,468,284,348,620,340,716,354,824,862,276,392,220,326,214,454,792,2050,626,370,554,1292,280,382,738,410,768,448,462,546,1054,528,728,754,1258,504,1514,822,628,872,570,632,300,950,694,452,336,484,772,846,674,368,340,246,984,470,498,532,766,478,312,502,438,436,622,702,240,1570,1474,216,1014,814,956,916,410,408,700,2656,622,704,650,254,574,526,450,678,240,642,1932,754,598,558,208,750,472,488,406,358,334,216,386,960,736,1320,1324,1614,1430,418,1144,316,394,356,320,212,554,594,66,980,5152,266,254,256,188,242,224,228,270,202,250,244,146,578,146,96,682,730,436,344,914,556,470,356,532,688,746,370,656,436,320,190] },
   { key: "proverbs", name: "Proverbs", chapters: 31,
-    verseCounts: [33,22,35,27,23,35,27,36,18,32,31,28,25,35,33,33,28,24,29,30,31,29,35,34,28,28,27,28,27,33,31] },
+    wordCounts: [1142,638,1200,920,762,1222,914,1194,596,1142,1150,1030,868,1200,1188,1186,1082,842,1108,1094,1146,1162,1234,1290,1162,1100,1036,1162,960,1394,1022] },
   { key: "ecclesiastes", name: "Ecclesiastes", chapters: 12,
-    verseCounts: [18,26,22,16,20,12,29,17,18,20,10,14] },
+    wordCounts: [812,1638,1138,830,1158,658,1384,1076,1150,910,584,830] },
   { key: "songofsolomon", name: "Song of Solomon", chapters: 8,
-    verseCounts: [17,17,11,16,16,13,13,14] },
+    wordCounts: [716,782,586,778,926,620,628,784] },
   { key: "isaiah", name: "Isaiah", chapters: 66,
-    verseCounts: [31,22,26,6,30,13,25,22,21,34,16,6,22,32,9,14,14,7,25,6,17,25,18,23,12,21,13,29,24,33,9,20,24,17,10,22,38,22,8,31,29,25,28,28,25,13,15,22,26,11,23,15,12,17,13,12,21,14,21,22,11,12,19,12,25,24] },
+    wordCounts: [1660,1236,1338,490,1974,900,1548,1260,1338,2078,1134,280,1262,1854,614,928,920,590,1590,376,922,1494,1032,1312,806,1176,884,1806,1596,2328,736,970,1286,1134,592,1462,2516,1290,560,1788,1788,1472,1522,1856,1604,708,1018,1298,1884,750,1574,834,928,996,832,782,1250,1168,1286,1380,776,806,1144,674,1592,1712] },
   { key: "jeremiah", name: "Jeremiah", chapters: 52,
-    verseCounts: [19,37,25,31,31,30,34,22,26,25,23,17,27,22,21,21,27,23,15,18,14,30,40,10,38,24,22,17,32,24,40,44,26,22,19,32,21,28,18,16,18,22,13,30,5,28,7,47,39,46,64,34] },
+    wordCounts: [1104,2238,1730,1784,1830,1718,2022,1540,1692,1468,1602,1222,1560,1456,1528,1438,1732,1452,1104,1230,1022,1738,2474,758,2432,1698,1576,1112,2076,1502,2674,2992,1738,1734,1366,2274,1326,2068,1252,1432,1370,1644,948,2546,306,1762,476,2522,2518,3076,3964,2342] },
   { key: "lamentations", name: "Lamentations", chapters: 5,
-    verseCounts: [22,22,66,22,22] },
+    wordCounts: [1648,1850,1888,1296,674] },
   { key: "ezekiel", name: "Ezekiel", chapters: 48,
-    verseCounts: [28,10,27,17,17,14,27,18,11,22,25,28,23,23,8,63,24,32,14,49,32,31,49,27,17,21,36,26,21,26,18,32,33,31,15,38,28,23,29,49,26,20,27,31,25,24,23,35] },
+    wordCounts: [1814,578,1754,1108,1266,978,1746,1342,914,1396,1488,1688,1608,1540,442,3900,1616,1942,764,3302,2140,1834,2890,1614,1142,1536,2034,1704,1522,1604,1468,2286,2294,2000,882,2444,1760,1646,2072,3212,1724,1224,1958,2200,1848,1868,1736,2162] },
   { key: "daniel", name: "Daniel", chapters: 12,
-    verseCounts: [21,49,30,37,31,28,28,27,27,21,45,13] },
+    wordCounts: [1270,3284,2172,2646,2182,1856,1954,1898,2174,1388,3496,892] },
   { key: "hosea", name: "Hosea", chapters: 14,
-    verseCounts: [11,23,5,19,15,11,16,14,17,15,12,14,16,9] },
+    wordCounts: [788,1480,344,1024,820,572,872,728,1024,1000,648,730,952,504] },
   { key: "joel", name: "Joel", chapters: 3,
-    verseCounts: [20,32,21] },
+    wordCounts: [1080,2024,1244] },
   { key: "amos", name: "Amos", chapters: 9,
-    verseCounts: [15,16,15,13,27,14,17,14,15] },
+    wordCounts: [1014,968,886,974,1382,896,1032,884,1190] },
   { key: "obadiah", name: "Obadiah", chapters: 1,
-    verseCounts: [21] },
+    wordCounts: [1466] },
   { key: "jonah", name: "Jonah", chapters: 4,
-    verseCounts: [17,10,10,11] },
+    wordCounts: [1168,472,546,758] },
   { key: "micah", name: "Micah", chapters: 7,
-    verseCounts: [16,13,12,13,15,16,20] },
+    wordCounts: [1082,914,756,964,966,1018,1314] },
   { key: "nahum", name: "Nahum", chapters: 3,
-    verseCounts: [15,15,19] },
+    wordCounts: [932,914,1124] },
   { key: "habakkuk", name: "Habakkuk", chapters: 3,
-    verseCounts: [17,17,19] },
+    wordCounts: [988,1324,1162] },
   { key: "zephaniah", name: "Zephaniah", chapters: 3,
-    verseCounts: [18,15,20] },
+    wordCounts: [1194,988,1308] },
   { key: "haggai", name: "Haggai", chapters: 2,
-    verseCounts: [15,23] },
+    wordCounts: [978,1376] },
   { key: "zechariah", name: "Zechariah", chapters: 14,
-    verseCounts: [21,13,10,14,11,15,14,23,17,12,17,14,9,21] },
+    wordCounts: [1276,652,638,854,722,876,872,1554,1144,870,1140,1030,708,1710] },
   { key: "malachi", name: "Malachi", chapters: 4,
-    verseCounts: [14,18,19,6] },
+    wordCounts: [1074,1242,1198,372] },
 
   // ── New Testament ──
   { key: "matthew", name: "Matthew", chapters: 28,
-    verseCounts: [25,23,17,25,48,34,29,34,38,42,30,50,58,36,39,28,27,35,30,34,46,46,39,51,46,75,66,20] },
+    wordCounts: [948,1244,778,1122,2176,1596,1264,1558,1690,1842,1346,2348,2750,1452,1576,1384,1246,1746,1450,1564,2262,1666,1670,2102,1994,3266,2736,850] },
   { key: "mark", name: "Mark", chapters: 16,
-    verseCounts: [45,28,35,41,43,56,37,38,50,52,33,44,37,72,47,20] },
+    wordCounts: [1860,1448,1330,1854,1904,2648,1618,1694,2340,2452,1564,2128,1664,3208,1832,906] },
   { key: "luke", name: "Luke", chapters: 24,
-    verseCounts: [80,52,38,44,39,49,50,56,62,42,54,59,35,35,32,31,37,43,48,47,38,71,56,53] },
+    wordCounts: [3168,2188,2034,2052,1910,2468,2428,2880,2936,1994,2672,2828,1738,1634,1456,1508,1624,1740,2098,1916,1646,2816,2250,2118] },
   { key: "john", name: "John", chapters: 21,
-    verseCounts: [51,25,36,54,47,71,53,59,41,42,57,50,38,31,27,33,26,40,42,31,25] },
+    wordCounts: [2020,1028,1538,2196,2012,3020,2014,2618,1758,1644,2318,2134,1658,1464,1226,1578,1272,1900,2034,1508,1388] },
   { key: "acts", name: "Acts", chapters: 28,
-    verseCounts: [26,47,26,37,42,15,60,40,43,48,30,25,52,28,41,40,34,28,41,38,40,30,35,27,27,32,44,31] },
+    wordCounts: [1324,2048,1272,1738,2062,714,2866,1766,2100,2224,1340,1328,2552,1258,1858,1894,1720,1336,1954,1772,2134,1546,1842,1280,1422,1562,2066,1636] },
   { key: "romans", name: "Romans", chapters: 16,
-    verseCounts: [32,29,31,25,21,23,25,39,33,21,36,21,14,23,33,27] },
+    wordCounts: [1428,1208,1124,1092,960,968,1210,1806,1438,922,1636,794,722,1050,1484,1002] },
   { key: "1corinthians", name: "1 Corinthians", chapters: 16,
-    verseCounts: [31,16,23,21,13,20,40,13,27,33,34,31,13,40,58,24] },
+    wordCounts: [1298,746,918,1018,642,930,1918,618,1342,1334,1436,1186,540,1774,2332,892] },
   { key: "2corinthians", name: "2 Corinthians", chapters: 13,
-    verseCounts: [24,17,18,18,21,18,16,24,15,18,33,21,14] },
+    wordCounts: [1182,802,778,812,974,714,904,1136,710,874,1436,1178,630] },
   { key: "galatians", name: "Galatians", chapters: 6,
-    verseCounts: [24,21,29,31,26,18] },
+    wordCounts: [906,1146,1296,1220,894,706] },
   { key: "ephesians", name: "Ephesians", chapters: 6,
-    verseCounts: [23,22,21,32,33,24] },
+    wordCounts: [1016,906,820,1234,1128,940] },
   { key: "philippians", name: "Philippians", chapters: 4,
-    verseCounts: [30,30,21,23] },
+    wordCounts: [1264,1202,966,934] },
   { key: "colossians", name: "Colossians", chapters: 4,
-    verseCounts: [29,23,25,18] },
+    wordCounts: [1312,1006,914,726] },
   { key: "1thessalonians", name: "1 Thessalonians", chapters: 5,
-    verseCounts: [10,20,13,18,28] },
+    wordCounts: [506,958,590,792,828] },
   { key: "2thessalonians", name: "2 Thessalonians", chapters: 3,
-    verseCounts: [12,17,18] },
+    wordCounts: [582,762,700] },
   { key: "1timothy", name: "1 Timothy", chapters: 6,
-    verseCounts: [20,15,16,16,25,21] },
+    wordCounts: [864,494,648,620,940,922] },
   { key: "2timothy", name: "2 Timothy", chapters: 4,
-    verseCounts: [18,26,17,22] },
+    wordCounts: [876,1012,594,850] },
   { key: "titus", name: "Titus", chapters: 3,
-    verseCounts: [16,15,15] },
+    wordCounts: [674,530,588] },
   { key: "philemon", name: "Philemon", chapters: 1,
-    verseCounts: [25] },
+    wordCounts: [860] },
   { key: "hebrews", name: "Hebrews", chapters: 13,
-    verseCounts: [14,18,19,16,14,20,28,13,28,39,40,29,25] },
+    wordCounts: [676,944,724,808,642,850,1214,774,1356,1568,1844,1392,1002] },
   { key: "james", name: "James", chapters: 5,
-    verseCounts: [27,26,18,17,20] },
+    wordCounts: [1088,1056,756,738,970] },
   { key: "1peter", name: "1 Peter", chapters: 5,
-    verseCounts: [25,25,22,19,14] },
+    wordCounts: [1194,1098,1102,958,600] },
   { key: "2peter", name: "2 Peter", chapters: 3,
-    verseCounts: [21,22,18] },
+    wordCounts: [976,1162,968] },
   { key: "1john", name: "1 John", chapters: 5,
-    verseCounts: [10,29,24,21,21] },
+    wordCounts: [494,1472,1068,960,1040] },
   { key: "2john", name: "2 John", chapters: 1,
-    verseCounts: [13] },
+    wordCounts: [596] },
   { key: "3john", name: "3 John", chapters: 1,
-    verseCounts: [14] },
+    wordCounts: [588] },
   { key: "jude", name: "Jude", chapters: 1,
-    verseCounts: [25] },
+    wordCounts: [1216] },
   { key: "revelation", name: "Revelation", chapters: 22,
-    verseCounts: [20,29,22,11,14,17,17,13,21,11,19,17,18,20,8,21,18,24,21,15,27,21] },
+    wordCounts: [1184,1604,1316,696,870,1080,982,794,1184,706,1160,994,1076,1302,504,1134,1044,1494,1268,954,1498,1146] },
 ];
 
 // ── Plan generator ───────────────────────────────────────
 
 interface ChapterWithMeta extends ChapterRef {
-  verseCount: number;
+  wordCount: number;
 }
 
-/**
- * Generates the 365-day plan with varying chapter counts
- * based on chapter length (verse count). Targets roughly
- * equal reading volume each day.
- */
-function generatePlan(): DayEntry[] {
-  // 1. Build flat list of every chapter with verse count.
-  const allChapters: ChapterWithMeta[] = [];
+/** Build the flat list of every chapter with word count. */
+function buildAllChapters(): ChapterWithMeta[] {
+  const all: ChapterWithMeta[] = [];
   for (const book of BOOKS) {
     for (let ch = 1; ch <= book.chapters; ch++) {
-      allChapters.push({
+      all.push({
         book: book.key,
         bookDisplay: book.name,
         chapter: ch,
-        verseCount: book.verseCounts[ch - 1] ?? 20,
+        wordCount: book.wordCounts[ch - 1] ?? 1000,
       });
     }
   }
+  return all;
+}
 
-  // 2. Compute target verses per day.
-  const totalVerses = allChapters.reduce((s, c) => s + c.verseCount, 0);
-  const targetPerDay = totalVerses / 365;
+const ALL_CHAPTERS = buildAllChapters();
 
-  // 3. Greedily assign chapters to days.
-  const days: DayEntry[] = [];
+/**
+ * Generates a reading plan for the given number of days,
+ * starting from a specific chapter index in the Bible.
+ * Balances daily reading volume using word counts.
+ */
+export function generatePlan(totalDays: number = 365, startChapterIndex: number = 0): DayEntry[] {
+  const chapters = ALL_CHAPTERS.slice(startChapterIndex);
+  if (chapters.length === 0 || totalDays <= 0) return [];
+
+  const totalWords = chapters.reduce((s, c) => s + c.wordCount, 0);
+  const MIN_CHAPTERS_PER_DAY = 2;
+
+  // ── Pass 1: Distribute chapters by adaptive word-count target ──
+  // Each day recalculates its target from the remaining words/days,
+  // preventing the tail from collapsing to the minimum.
+  const slots: number[][] = [];
   let cursor = 0;
+  let wordsUsed = 0;
 
-  for (let day = 1; day <= 365; day++) {
-    const remaining = allChapters.length - cursor;
-    const daysLeft = 365 - day + 1;
-
-    if (remaining <= daysLeft) {
-      // One chapter per remaining day
-      const ch = allChapters[cursor];
-      const refs: ChapterRef[] = [{ book: ch.book, bookDisplay: ch.bookDisplay, chapter: ch.chapter }];
-      days.push({ day, label: buildLabel(day, refs), chapters: refs });
-      cursor++;
-      continue;
-    }
-
-    // Accumulate chapters until we hit the target verse count.
-    let versesAccum = 0;
+  for (let day = 0; day < totalDays && cursor < chapters.length; day++) {
+    const dayTarget = (totalWords - wordsUsed) / (totalDays - day);
+    let dayWords = 0;
     const startCursor = cursor;
 
-    // Always include at least 1 chapter
-    versesAccum += allChapters[cursor].verseCount;
-    cursor++;
-
-    // Add more chapters if we're still under target
-    while (cursor < allChapters.length) {
-      const next = allChapters[cursor];
-      const afterAdding = versesAccum + next.verseCount;
-
-      // Don't exceed ~1.3x the target (prevents overly long days)
-      if (afterAdding > targetPerDay * 1.3 && versesAccum >= targetPerDay * 0.5) {
+    while (cursor < chapters.length) {
+      const chaptersSoFar = cursor - startCursor;
+      const next = chapters[cursor].wordCount;
+      // Stop if overshooting (but always add at least MIN_CHAPTERS_PER_DAY)
+      if (chaptersSoFar >= MIN_CHAPTERS_PER_DAY &&
+          dayWords + next > dayTarget * 1.3 && dayWords >= dayTarget * 0.5) {
         break;
       }
-
-      // Check if we'd leave too few chapters for remaining days
-      const chaptersAfter = allChapters.length - (cursor + 1);
-      const daysAfter = 365 - day;
-      if (chaptersAfter < daysAfter) break;
-
-      versesAccum += next.verseCount;
+      dayWords += next;
+      wordsUsed += next;
       cursor++;
-
-      // Stop if we've hit a natural break point (at or above target)
-      if (versesAccum >= targetPerDay) break;
+      if (chaptersSoFar >= MIN_CHAPTERS_PER_DAY - 1 && dayWords >= dayTarget) break;
     }
 
-    const refs: ChapterRef[] = allChapters.slice(startCursor, cursor).map((c) => ({
-      book: c.book,
-      bookDisplay: c.bookDisplay,
-      chapter: c.chapter,
-    }));
-
-    days.push({ day, label: buildLabel(day, refs), chapters: refs });
+    slots.push(
+      Array.from({ length: cursor - startCursor }, (_, i) => startCursor + i)
+    );
   }
 
-  // If we have leftover chapters (unlikely), append to last day.
-  if (cursor < allChapters.length) {
-    const lastDay = days[days.length - 1];
-    for (let i = cursor; i < allChapters.length; i++) {
-      const c = allChapters[i];
-      lastDay.chapters.push({ book: c.book, bookDisplay: c.bookDisplay, chapter: c.chapter });
+  // Append any leftover chapters to the last slot
+  if (cursor < chapters.length && slots.length > 0) {
+    const last = slots[slots.length - 1];
+    while (cursor < chapters.length) {
+      last.push(cursor);
+      cursor++;
     }
-    lastDay.label = buildLabel(lastDay.day, lastDay.chapters);
+  }
+
+  // ── Pass 2: Enforce MIN_CHAPTERS_PER_DAY ──
+  // Forward: pull from next day's start
+  for (let i = 0; i < slots.length - 1; i++) {
+    while (slots[i].length < MIN_CHAPTERS_PER_DAY && slots[i + 1].length > MIN_CHAPTERS_PER_DAY) {
+      slots[i].push(slots[i + 1].shift()!);
+    }
+  }
+  // Backward: pull from previous day's end
+  for (let i = slots.length - 1; i > 0; i--) {
+    while (slots[i].length < MIN_CHAPTERS_PER_DAY && slots[i - 1].length > MIN_CHAPTERS_PER_DAY) {
+      slots[i].unshift(slots[i - 1].pop()!);
+    }
+  }
+
+  // Build day entries (skip any empty slots)
+  const days: DayEntry[] = [];
+  for (const slot of slots) {
+    if (slot.length === 0) continue;
+    const dayNum = days.length + 1;
+    const refs = slot.map((idx) => ({
+      book: chapters[idx].book,
+      bookDisplay: chapters[idx].bookDisplay,
+      chapter: chapters[idx].chapter,
+    }));
+    days.push({ day: dayNum, label: buildLabel(dayNum, refs), chapters: refs });
   }
 
   return days;
@@ -266,7 +271,6 @@ function generatePlan(): DayEntry[] {
 function buildLabel(day: number, refs: ChapterRef[]): string {
   if (refs.length === 0) return `Day ${day}`;
 
-  // Group consecutive chapters by book.
   const groups: { book: string; start: number; end: number }[] = [];
   let current = { book: refs[0].bookDisplay, start: refs[0].chapter, end: refs[0].chapter };
 
@@ -287,18 +291,81 @@ function buildLabel(day: number, refs: ChapterRef[]): string {
       : `${g.book} ${g.start}–${g.end}`
   );
 
-  return `Day ${day} — ${parts.join(", ")}`;
+  return `Day ${day}: ${parts.join(", ")}`;
 }
 
-// ── Exported plan ────────────────────────────────────────
+// ── Module-level active plan ─────────────────────────────
 
-/** The full 365-day reading plan, computed once at import time. */
-export const READING_PLAN: DayEntry[] = generatePlan();
+let activePlan: DayEntry[] = generatePlan(365, 0);
+let activeTotalDays = 365;
 
-/** Get a specific day's entry (1-indexed). */
+/** The standard 365-day whole-Bible plan (for progress tracking in catch-up). */
+let originalPlan: DayEntry[] = activePlan;
+
+export function setActivePlan(plan: DayEntry[], totalDays: number): void {
+  activePlan = plan;
+  activeTotalDays = totalDays;
+}
+
+export function getActivePlan(): DayEntry[] {
+  return activePlan;
+}
+
+export function getActiveTotalDays(): number {
+  return activeTotalDays;
+}
+
+export function setOriginalPlan(plan: DayEntry[]): void {
+  originalPlan = plan;
+}
+
+export function getOriginalPlan(): DayEntry[] {
+  return originalPlan;
+}
+
+/**
+ * Compute how many days of the original 365-day plan are fully covered
+ * by having read chapters 0..(totalChaptersRead - 1).
+ */
+export function computeOriginalProgress(totalChaptersRead: number): number {
+  let chaptersAccum = 0;
+  let daysComplete = 0;
+  for (const day of originalPlan) {
+    chaptersAccum += day.chapters.length;
+    if (chaptersAccum <= totalChaptersRead) {
+      daysComplete = day.day;
+    } else {
+      break;
+    }
+  }
+  return daysComplete;
+}
+
+/**
+ * Find which day in the original plan contains a given chapter index.
+ * Returns the day number (1-indexed), or 0 if not found.
+ */
+export function findOriginalPlanDay(chapterIndex: number): number {
+  let chaptersAccum = 0;
+  for (const day of originalPlan) {
+    const prevAccum = chaptersAccum;
+    chaptersAccum += day.chapters.length;
+    if (chapterIndex >= prevAccum && chapterIndex < chaptersAccum) {
+      return day.day;
+    }
+  }
+  return 0;
+}
+
+// ── Backwards-compatible exports ─────────────────────────
+
+/** The default 365-day reading plan (used by tests). */
+export const READING_PLAN: DayEntry[] = activePlan;
+
+/** Get a specific day's entry from the active plan (1-indexed). */
 export function getDayEntry(dayNumber: number): DayEntry | null {
-  if (dayNumber < 1 || dayNumber > 365) return null;
-  return READING_PLAN[dayNumber - 1];
+  if (dayNumber < 1 || dayNumber > activePlan.length) return null;
+  return activePlan[dayNumber - 1];
 }
 
 /**
@@ -307,19 +374,33 @@ export function getDayEntry(dayNumber: number): DayEntry | null {
  * Before 3 AM, it still counts as the previous day.
  */
 export function getReadingDate(now: Date = new Date()): Date {
-  const adjusted = new Date(now.getTime() - 3 * 60 * 60 * 1000); // subtract 3 hours
+  const adjusted = new Date(now.getTime() - 3 * 60 * 60 * 1000);
   adjusted.setHours(0, 0, 0, 0);
   return adjusted;
 }
 
 /** Calculate which day of the plan the user is on, based on their start date. */
-export function calculatePlanDay(startDate: Date, today: Date = new Date()): number {
+export function calculatePlanDay(startDate: Date, today: Date = new Date(), maxDays?: number): number {
   const msPerDay = 86_400_000;
   const readingToday = getReadingDate(today);
   const readingStart = getReadingDate(startDate);
   const diffMs = readingToday.getTime() - readingStart.getTime();
   const diffDays = Math.floor(diffMs / msPerDay);
-  return Math.max(1, Math.min(365, diffDays + 1));
+  const cap = maxDays ?? activeTotalDays;
+  return Math.max(1, Math.min(cap, diffDays + 1));
+}
+
+/**
+ * Find the chapter index for a given book + chapter in the flat list.
+ * Returns -1 if not found.
+ */
+export function findChapterIndex(bookKey: string, chapter: number): number {
+  return ALL_CHAPTERS.findIndex((c) => c.book === bookKey && c.chapter === chapter);
+}
+
+/** Get the total number of chapters remaining from a given index. */
+export function getChaptersFromIndex(startIndex: number): number {
+  return Math.max(0, ALL_CHAPTERS.length - startIndex);
 }
 
 /** Total chapters in the Bible. */

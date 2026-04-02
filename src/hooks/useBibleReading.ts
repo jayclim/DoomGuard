@@ -5,8 +5,21 @@
 // ─────────────────────────────────────────────────────────
 
 import { useState, useEffect, useCallback } from "react";
+import { Platform } from "react-native";
 import type { ReadingPlan, DayEntry } from "../domain/models";
 import { getReadingService } from "../services/factory";
+
+/** Sync reading completion to native AppMonitorService (Android only). */
+function syncToNativeMonitor(complete: boolean) {
+  if (Platform.OS !== "android") return;
+  try {
+    const { getUsageMonitor } = require("../../modules/usage-monitor/src");
+    const mod = getUsageMonitor();
+    if (mod) mod.setReadingComplete(complete);
+  } catch {
+    // Module not available — ignore
+  }
+}
 
 interface UseBibleReadingResult {
   isComplete: boolean;
@@ -34,6 +47,7 @@ export function useBibleReading(): UseBibleReadingResult {
       try {
         const done = await service.isReadingCompleteToday(forceRefresh);
         setIsComplete(done);
+        syncToNativeMonitor(done);
 
         const p = await service.getReadingPlan();
         setPlan(p);
@@ -59,6 +73,7 @@ export function useBibleReading(): UseBibleReadingResult {
     if (!todayEntry) return;
     await service.markDayComplete(todayEntry.day);
     setIsComplete(true);
+    syncToNativeMonitor(true);
     // Refresh plan stats.
     const p = await service.getReadingPlan();
     setPlan(p);

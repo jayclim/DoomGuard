@@ -1,16 +1,21 @@
 // src/screens/ReadingScreen.tsx
 // ---------------------------------------------------------
-// Bible reader. Now a standalone navigation screen that
-// accepts { dayNumber } route params.
+// Bible reader. Standalone navigation screen.
 //
-// dayNumber > 0  → plan reading (today or catch-up)
-// dayNumber === -1  → free read (book + chapter from params)
+// dayNumber > 0   → plan reading (today or catch-up)
+// dayNumber === -1 → free read (book + chapter from params)
+//
+// Free read: bottom nav bar with ← Book Ch →
+//   - Infinite scroll loads the whole book
+//   - Arrows navigate between books (or chapters when off)
+// Plan mode: Mark Complete button + chapter arrows
 // ---------------------------------------------------------
 
-import React, { useState, useCallback, useRef, useMemo } from "react";
+import React, { useState, useCallback, useRef, useMemo, useEffect } from "react";
 import {
   ActivityIndicator,
   Alert,
+  LayoutChangeEvent,
   NativeScrollEvent,
   NativeSyntheticEvent,
   ScrollView,
@@ -19,43 +24,103 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import Svg, { Path } from "react-native-svg";
 import * as Haptics from "expo-haptics";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { RootStackParamList } from "../navigation/AppNavigator";
 import type { DayEntry, Chapter, ChapterRef } from "../domain/models";
-import { getDayEntry, calculatePlanDay } from "../data/reading-plan";
+import { getDayEntry, calculatePlanDay, BOOKS } from "../data/reading-plan";
 import { getReadingService } from "../services/factory";
 import { LocalReadingRepository } from "../services/local/LocalReadingRepository";
 import { useScripture } from "../hooks/useScripture";
 import { useCommentary } from "../hooks/useCommentary";
 import { useStreak } from "../hooks/useStreak";
+import { useInfiniteScroll } from "../hooks/useInfiniteScroll";
 import { VerseList } from "../components/VerseList";
 import { ChapterNav } from "../components/ChapterNav";
 import { CommentaryPanel } from "../components/CommentaryPanel";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Reading">;
 
-export function ReadingScreen({ route, navigation }: Props) {
-  const { dayNumber, book, bookDisplay, chapter: freeChapter } = route.params;
-  const isFreeRead = dayNumber === -1;
+// ── Bible navigation helpers ──────────────────────────────
 
-  // Build the day entry — either from the plan or from free-read params
+interface BiblePosition {
+  bookIdx: number;
+  chapter: number;
+}
+
+function getBiblePosition(bookKey: string, chapter: number): BiblePosition {
+  const idx = BOOKS.findIndex((b) => b.key === bookKey);
+  return { bookIdx: idx >= 0 ? idx : 0, chapter };
+}
+
+function getPrevChapter(pos: BiblePosition): BiblePosition | null {
+  if (pos.chapter > 1) {
+    return { bookIdx: pos.bookIdx, chapter: pos.chapter - 1 };
+  }
+  if (pos.bookIdx > 0) {
+    const prevBook = BOOKS[pos.bookIdx - 1];
+    return { bookIdx: pos.bookIdx - 1, chapter: prevBook.chapters };
+  }
+  return null;
+}
+
+function getNextChapter(pos: BiblePosition): BiblePosition | null {
+  const currentBook = BOOKS[pos.bookIdx];
+  if (pos.chapter < currentBook.chapters) {
+    return { bookIdx: pos.bookIdx, chapter: pos.chapter + 1 };
+  }
+  if (pos.bookIdx < BOOKS.length - 1) {
+    return { bookIdx: pos.bookIdx + 1, chapter: 1 };
+  }
+  return null;
+}
+
+// ── Component ─────────────────────────────────────────────
+
+export function ReadingScreen({ route, navigation }: Props) {
+  const { dayNumber, book, bookDisplay, chapter: freeChapter, readAhead } = route.params;
+  const isFreeRead = dayNumber === -1;
+  const isReadAhead = isFreeRead && !!readAhead;
+  const { infiniteScroll } = useInfiniteScroll();
+
+  // For free read + infinite scroll, load the entire book
+  const freeReadInfinite = isFreeRead && infiniteScroll && !!book;
+
+  // The chapter index within the book that was requested (0-indexed)
+  const initialChapterIdx = useMemo(() => {
+    if (!freeReadInfinite || !freeChapter) return 0;
+    return freeChapter - 1; // chapter numbers are 1-indexed
+  }, [freeReadInfinite, freeChapter]);
+
+  // Build the day entry
   const dayEntry: DayEntry | null = useMemo(() => {
-    if (isFreeRead && book && freeChapter) {
-      return {
-        day: -1,
-        label: `${bookDisplay ?? book} ${freeChapter}`,
-        chapters: [
-          {
-            book,
-            bookDisplay: bookDisplay ?? book,
-            chapter: freeChapter,
-          },
-        ],
-      };
+    if (isFreeRead && book) {
+      const display = bookDisplay ?? book;
+      if (freeReadInfinite) {
+        // Load ALL chapters of this book
+        const bookMeta = BOOKS.find((b) => b.key === book);
+        if (!bookMeta) return null;
+        const allChapters: ChapterRef[] = [];
+        for (let ch = 1; ch <= bookMeta.chapters; ch++) {
+          allChapters.push({ book, bookDisplay: display, chapter: ch });
+        }
+        return {
+          day: -1,
+          label: display,
+          chapters: allChapters,
+        };
+      }
+      if (freeChapter) {
+        return {
+          day: -1,
+          label: `${display} ${freeChapter}`,
+          chapters: [{ book, bookDisplay: display, chapter: freeChapter }],
+        };
+      }
     }
     return dayNumber > 0 ? (getDayEntry(dayNumber) ?? null) : null;
-  }, [dayNumber, isFreeRead, book, bookDisplay, freeChapter]);
+  }, [dayNumber, isFreeRead, book, bookDisplay, freeChapter, freeReadInfinite]);
 
   const chapterRefs: ChapterRef[] = dayEntry?.chapters ?? [];
   const { chapters, loading, error, refresh: retryScripture } = useScripture(chapterRefs);
@@ -69,55 +134,281 @@ export function ReadingScreen({ route, navigation }: Props) {
   } = useCommentary();
   const { recordCompletion } = useStreak();
 
-  const [activeChapterIdx, setActiveChapterIdx] = useState(0);
+  const [activeChapterIdx, setActiveChapterIdx] = useState(
+    freeReadInfinite ? initialChapterIdx : 0
+  );
   const [readChapters, setReadChapters] = useState<Set<number>>(new Set());
   const [showCommentary, setShowCommentary] = useState(false);
   const [verseExplanation, setVerseExplanation] = useState<string | null>(null);
+  const [hasScrolledToInitial, setHasScrolledToInitial] = useState(!freeReadInfinite);
+  const [extraChaptersRead, setExtraChaptersRead] = useState(0);
   const scrollRef = useRef<ScrollView>(null);
+  const readAheadTracked = useRef<Set<number>>(new Set());
+
+  // Track chapter Y offsets for infinite scroll
+  const chapterOffsets = useRef<number[]>([]);
+  const layoutCount = useRef(0);
 
   const activeChapter: Chapter | null = chapters[activeChapterIdx] ?? null;
+  const multiChapter = chapterRefs.length > 1;
+  const useInfinite = infiniteScroll && multiChapter;
   const allRead = readChapters.size >= chapterRefs.length;
 
-  // Determine if this is today's reading
-  const isTodayReading = useMemo(() => {
-    if (isFreeRead || dayNumber <= 0) return false;
+  // ── Scroll to initial chapter after layout (free read infinite) ──
+
+  useEffect(() => {
+    if (!freeReadInfinite || hasScrolledToInitial || chapters.length === 0) return;
+    // Wait for layouts to settle, then scroll
+    const timer = setTimeout(() => {
+      const offset = chapterOffsets.current[initialChapterIdx];
+      if (offset != null && offset > 0) {
+        scrollRef.current?.scrollTo({ y: offset, animated: false });
+      }
+      setHasScrolledToInitial(true);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [freeReadInfinite, hasScrolledToInitial, chapters.length, initialChapterIdx]);
+
+  // ── Read-ahead: load existing count + exclude prior chapters ────
+
+  useEffect(() => {
+    if (!isReadAhead) return;
+    (getReadingService() as LocalReadingRepository)
+      .getExtraReadingToday()
+      .then(setExtraChaptersRead)
+      .catch(() => {});
+    // In infinite scroll, chapters before the starting position are
+    // already "above" the viewport and must not count as extra reading.
+    if (freeReadInfinite && initialChapterIdx > 0) {
+      for (let i = 0; i < initialChapterIdx; i++) {
+        readAheadTracked.current.add(i);
+      }
+    }
+  }, [isReadAhead, freeReadInfinite, initialChapterIdx]);
+
+  // Persist extra reading when chapters are completed via scrolling
+  useEffect(() => {
+    if (!isReadAhead) return;
+    const newlyRead = Array.from(readChapters).filter(
+      (idx) => !readAheadTracked.current.has(idx) && idx >= initialChapterIdx
+    );
+    if (newlyRead.length === 0) return;
+    newlyRead.forEach((idx) => readAheadTracked.current.add(idx));
     const svc = getReadingService() as LocalReadingRepository;
-    // Synchronous check — we just compare day numbers
-    return true; // Will be validated at completion time
-  }, [isFreeRead, dayNumber]);
+    svc.recordExtraReading(newlyRead.length).then(() => {
+      setExtraChaptersRead((prev) => prev + newlyRead.length);
+    });
+  }, [isReadAhead, readChapters, initialChapterIdx]);
 
-  // ── Mark chapter as read when scrolled to bottom ────────
+  // ── Bible position for free read nav ────────────────────
 
-  const handleScroll = useCallback(
+  const currentPosition = useMemo(() => {
+    if (!isFreeRead || !book) return null;
+    if (freeReadInfinite) {
+      // In infinite scroll, the active chapter index maps to chapter number
+      return getBiblePosition(book, activeChapterIdx + 1);
+    }
+    return freeChapter ? getBiblePosition(book, freeChapter) : null;
+  }, [isFreeRead, book, freeChapter, freeReadInfinite, activeChapterIdx]);
+
+  // For free read non-infinite: prev/next go to prev/next chapter
+  // For free read infinite: handled separately below
+  const prevPos = useMemo(() => {
+    if (!currentPosition || freeReadInfinite) return null;
+    return getPrevChapter(currentPosition);
+  }, [currentPosition, freeReadInfinite]);
+
+  const nextPos = useMemo(() => {
+    if (!currentPosition || freeReadInfinite) return null;
+    return getNextChapter(currentPosition);
+  }, [currentPosition, freeReadInfinite]);
+
+  // For free read infinite: arrows scroll within book, navigate at boundaries
+  const freeInfHasPrev = useMemo(() => {
+    if (!freeReadInfinite || !currentPosition) return false;
+    // Can scroll to previous chapter OR go to previous book
+    return activeChapterIdx > 0 || currentPosition.bookIdx > 0;
+  }, [freeReadInfinite, activeChapterIdx, currentPosition]);
+
+  const freeInfHasNext = useMemo(() => {
+    if (!freeReadInfinite || !currentPosition || !book) return false;
+    const bookMeta = BOOKS.find((b) => b.key === book);
+    const lastIdx = bookMeta ? bookMeta.chapters - 1 : 0;
+    return activeChapterIdx < lastIdx || currentPosition.bookIdx < BOOKS.length - 1;
+  }, [freeReadInfinite, activeChapterIdx, currentPosition, book]);
+
+  // Nav bar label
+  const navLabel = useMemo(() => {
+    if (!currentPosition) return "";
+    const b = BOOKS[currentPosition.bookIdx];
+    if (freeReadInfinite) {
+      return `${b.name} ${activeChapterIdx + 1}`;
+    }
+    return `${b.name} ${currentPosition.chapter}`;
+  }, [currentPosition, freeReadInfinite, activeChapterIdx]);
+
+  // ── Free read navigation ────────────────────────────────
+
+  const navigateToChapter = useCallback(
+    (pos: BiblePosition) => {
+      const b = BOOKS[pos.bookIdx];
+      navigation.replace("Reading", {
+        dayNumber: -1,
+        book: b.key,
+        bookDisplay: b.name,
+        chapter: pos.chapter,
+        readAhead: readAhead || undefined,
+      });
+    },
+    [navigation, readAhead]
+  );
+
+  // ── Scroll tracking ─────────────────────────────────────
+
+  const checkScrollCompletion = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const { contentOffset, layoutMeasurement, contentSize } = e.nativeEvent;
       const distanceFromBottom =
         contentSize.height - layoutMeasurement.height - contentOffset.y;
 
-      if (distanceFromBottom < 80) {
-        setReadChapters((prev) => {
-          const next = new Set(prev);
-          next.add(activeChapterIdx);
-          return next;
-        });
+      if (useInfinite) {
+        // Track which chapter is visible
+        const scrollY = contentOffset.y;
+        const offsets = chapterOffsets.current;
+        if (offsets.length > 0) {
+          let visibleIdx = 0;
+          for (let i = offsets.length - 1; i >= 0; i--) {
+            if (scrollY >= (offsets[i] ?? 0) - 100) {
+              visibleIdx = i;
+              break;
+            }
+          }
+          if (visibleIdx !== activeChapterIdx) {
+            setActiveChapterIdx(visibleIdx);
+          }
+        }
+
+        // Plan mode + read-ahead: mark each chapter as read once scrolled past it
+        if (!isFreeRead || isReadAhead) {
+          const offsets = chapterOffsets.current;
+          const viewBottom = contentOffset.y + layoutMeasurement.height;
+          setReadChapters((prev) => {
+            let changed = false;
+            const next = new Set(prev);
+            for (let i = 0; i < chapterRefs.length; i++) {
+              if (next.has(i)) continue;
+              // Last chapter: mark read when near the bottom of the scroll
+              if (i === chapterRefs.length - 1) {
+                if (distanceFromBottom < 150) {
+                  next.add(i);
+                  changed = true;
+                }
+              } else {
+                // Mark chapter read when the next chapter's top is within view
+                const nextOffset = offsets[i + 1];
+                if (nextOffset != null && viewBottom >= nextOffset) {
+                  next.add(i);
+                  changed = true;
+                }
+              }
+            }
+            return changed ? next : prev;
+          });
+        }
+      } else {
+        // Single chapter mode: mark as read when near bottom
+        if ((!isFreeRead || isReadAhead) && distanceFromBottom < 150) {
+          setReadChapters((prev) => {
+            if (prev.has(activeChapterIdx)) return prev;
+            const next = new Set(prev);
+            next.add(activeChapterIdx);
+            return next;
+          });
+        }
       }
     },
-    [activeChapterIdx]
+    [activeChapterIdx, useInfinite, chapterRefs.length, isFreeRead, isReadAhead]
   );
 
-  // ── Switch chapter tab ──────────────────────────────────
+  // ── Track chapter layout positions ──────────────────────
 
-  const handleSelectChapter = useCallback(
-    (idx: number) => {
-      setActiveChapterIdx(idx);
-      setShowCommentary(false);
-      setVerseExplanation(null);
-      scrollRef.current?.scrollTo({ y: 0, animated: false });
+  const handleChapterLayout = useCallback(
+    (idx: number, e: LayoutChangeEvent) => {
+      chapterOffsets.current[idx] = e.nativeEvent.layout.y;
+      layoutCount.current++;
     },
     []
   );
 
-  // ── AI: chapter commentary ──────────────────────────────
+  // ── Switch chapter (tabs or infinite scroll) ────────────
+
+  const handleSelectChapter = useCallback(
+    (idx: number) => {
+      if (useInfinite) {
+        const offset = chapterOffsets.current[idx];
+        if (offset != null) {
+          scrollRef.current?.scrollTo({ y: offset, animated: true });
+        }
+      } else {
+        setActiveChapterIdx(idx);
+        setShowCommentary(false);
+        setVerseExplanation(null);
+        scrollRef.current?.scrollTo({ y: 0, animated: false });
+      }
+    },
+    [useInfinite]
+  );
+
+  // ── Plan mode: chapter arrows ───────────────────────────
+
+  const handlePlanPrev = useCallback(() => {
+    if (activeChapterIdx > 0) {
+      const newIdx = activeChapterIdx - 1;
+      if (useInfinite) {
+        handleSelectChapter(newIdx);
+      } else {
+        setActiveChapterIdx(newIdx);
+        scrollRef.current?.scrollTo({ y: 0, animated: false });
+      }
+    }
+  }, [activeChapterIdx, handleSelectChapter, useInfinite]);
+
+  const handlePlanNext = useCallback(() => {
+    if (activeChapterIdx < chapterRefs.length - 1) {
+      const newIdx = activeChapterIdx + 1;
+      if (useInfinite) {
+        handleSelectChapter(newIdx);
+      } else {
+        setActiveChapterIdx(newIdx);
+        scrollRef.current?.scrollTo({ y: 0, animated: false });
+      }
+    }
+  }, [activeChapterIdx, chapterRefs.length, handleSelectChapter, useInfinite]);
+
+  // ── Free read infinite: chapter arrows ─────────────────
+
+  const handleFreeInfPrev = useCallback(() => {
+    if (!currentPosition) return;
+    if (activeChapterIdx > 0) {
+      handleSelectChapter(activeChapterIdx - 1);
+    } else if (currentPosition.bookIdx > 0) {
+      const prevBook = BOOKS[currentPosition.bookIdx - 1];
+      navigateToChapter({ bookIdx: currentPosition.bookIdx - 1, chapter: prevBook.chapters });
+    }
+  }, [activeChapterIdx, currentPosition, handleSelectChapter, navigateToChapter]);
+
+  const handleFreeInfNext = useCallback(() => {
+    if (!currentPosition || !book) return;
+    const bookMeta = BOOKS.find((b) => b.key === book);
+    const lastIdx = bookMeta ? bookMeta.chapters - 1 : 0;
+    if (activeChapterIdx < lastIdx) {
+      handleSelectChapter(activeChapterIdx + 1);
+    } else if (currentPosition.bookIdx < BOOKS.length - 1) {
+      navigateToChapter({ bookIdx: currentPosition.bookIdx + 1, chapter: 1 });
+    }
+  }, [activeChapterIdx, currentPosition, book, handleSelectChapter, navigateToChapter]);
+
+  // ── AI handlers ─────────────────────────────────────────
 
   const handleStudyNotes = useCallback(() => {
     if (!activeChapter) return;
@@ -125,8 +416,6 @@ export function ReadingScreen({ route, navigation }: Props) {
     setShowCommentary(true);
     fetchCommentary(activeChapter);
   }, [activeChapter, fetchCommentary]);
-
-  // ── AI: verse explanation (long-press) ──────────────────
 
   const handleExplainVerse = useCallback(
     async (verseNum: number) => {
@@ -139,14 +428,9 @@ export function ReadingScreen({ route, navigation }: Props) {
     [activeChapter, aiAvailable, explainVerses]
   );
 
-  // ── Mark day complete ───────────────────────────────────
+  // ── Mark day complete (plan mode only) ──────────────────
 
   const handleComplete = useCallback(async () => {
-    if (isFreeRead) {
-      navigation.goBack();
-      return;
-    }
-
     if (!allRead) {
       Alert.alert(
         "Keep reading",
@@ -159,21 +443,10 @@ export function ReadingScreen({ route, navigation }: Props) {
     await recordCompletion();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-    // Check if this was today's reading
-    const svc = getReadingService() as LocalReadingRepository;
-    const startDate = await svc.getStartDate();
-    const todayNum = startDate ? calculatePlanDay(startDate) : 1;
+    navigation.goBack();
+  }, [allRead, dayNumber, navigation, recordCompletion]);
 
-    if (dayNumber === todayNum) {
-      // Today's reading done — go to Instagram
-      navigation.navigate("Home");
-    } else {
-      // Past day — go back to DoomGuard hub
-      navigation.goBack();
-    }
-  }, [isFreeRead, allRead, dayNumber, navigation, recordCompletion]);
-
-  // ── Loading / error states ──────────────────────────────
+  // ── Loading / error ─────────────────────────────────────
 
   if (loading) {
     return (
@@ -184,7 +457,7 @@ export function ReadingScreen({ route, navigation }: Props) {
     );
   }
 
-  if (error || !activeChapter) {
+  if (error || (!useInfinite && !activeChapter) || (useInfinite && chapters.length === 0)) {
     return (
       <View style={styles.center}>
         <Text style={styles.errorText}>{error ?? "No chapter found."}</Text>
@@ -199,31 +472,40 @@ export function ReadingScreen({ route, navigation }: Props) {
     );
   }
 
-  // ── Button text varies by mode ─────────────────────────
+  // ── Plan mode nav label ─────────────────────────────────
+
+  const planNavLabel = !isFreeRead && activeChapter
+    ? `${activeChapter.bookDisplay} ${activeChapter.chapter}`
+    : "";
+  const planHasPrev = !isFreeRead && activeChapterIdx > 0;
+  const planHasNext = !isFreeRead && activeChapterIdx < chapterRefs.length - 1;
 
   let completeBtnText = "Keep Reading...";
-  if (allRead) {
-    if (isFreeRead) {
-      completeBtnText = "Done";
-    } else {
-      completeBtnText = "Mark Complete";
-    }
-  }
+  if (allRead) completeBtnText = "Mark Complete";
 
   return (
     <View style={styles.root}>
-      {/* Day label */}
-      <View style={styles.dayHeader}>
-        <Text style={styles.dayLabel}>{dayEntry?.label ?? ""}</Text>
-        {!isFreeRead && (
+      {/* Day label (plan mode only) */}
+      {!isFreeRead && (
+        <View style={styles.dayHeader}>
+          <Text style={styles.dayLabel}>{dayEntry?.label ?? ""}</Text>
           <Text style={styles.progress}>
             {readChapters.size}/{chapterRefs.length} read
           </Text>
-        )}
-      </View>
+        </View>
+      )}
 
-      {/* Chapter tabs */}
-      {chapterRefs.length > 1 && (
+      {isReadAhead && (
+        <View style={styles.dayHeader}>
+          <Text style={styles.dayLabel}>Read Ahead</Text>
+          <Text style={styles.progress}>
+            {extraChaptersRead} extra {extraChaptersRead === 1 ? "chapter" : "chapters"}
+          </Text>
+        </View>
+      )}
+
+      {/* Chapter tabs (plan mode, non-infinite, multiple) */}
+      {!isFreeRead && !useInfinite && multiChapter && (
         <ChapterNav
           chapters={chapterRefs}
           activeIndex={activeChapterIdx}
@@ -236,22 +518,43 @@ export function ReadingScreen({ route, navigation }: Props) {
       <ScrollView
         ref={scrollRef}
         style={styles.scrollArea}
-        onScroll={handleScroll}
-        scrollEventThrottle={200}
+        onScroll={checkScrollCompletion}
+        onMomentumScrollEnd={checkScrollCompletion}
+        onScrollEndDrag={checkScrollCompletion}
+        scrollEventThrottle={100}
         contentContainerStyle={styles.scrollContent}
       >
-        <VerseList
-          chapter={activeChapter}
-          onExplainVerse={aiAvailable ? handleExplainVerse : undefined}
-        />
-
-        {/* Scroll-to-bottom hint */}
-        {!readChapters.has(activeChapterIdx) && (
-          <Text style={styles.scrollHint}>Scroll to finish this chapter</Text>
+        {useInfinite ? (
+          chapters.map((ch, idx) => (
+            <View
+              key={`${ch.book}-${ch.chapter}`}
+              onLayout={(e) => handleChapterLayout(idx, e)}
+            >
+              <VerseList
+                chapter={ch}
+                onExplainVerse={aiAvailable ? handleExplainVerse : undefined}
+              />
+              {idx < chapters.length - 1 && <View style={styles.chapterDivider} />}
+            </View>
+          ))
+        ) : (
+          activeChapter && (
+            <VerseList
+              chapter={activeChapter}
+              onExplainVerse={aiAvailable ? handleExplainVerse : undefined}
+            />
+          )
         )}
 
-        {/* Study Notes button */}
-        {aiAvailable && (
+        {/* Scroll hint (plan mode only) */}
+        {!isFreeRead && !allRead && (
+          <Text style={styles.scrollHint}>
+            {useInfinite ? "Scroll to finish all chapters" : "Scroll to finish this chapter"}
+          </Text>
+        )}
+
+        {/* Study Notes */}
+        {aiAvailable && !useInfinite && (
           <TouchableOpacity
             style={styles.studyNotesBtn}
             onPress={handleStudyNotes}
@@ -264,9 +567,107 @@ export function ReadingScreen({ route, navigation }: Props) {
         <View style={{ height: showCommentary ? 300 : 100 }} />
       </ScrollView>
 
-      {/* Mark Complete floating button */}
+      {/* ── Bottom bar ── */}
+
+      {/* Free read: Bible nav bar */}
+      {isFreeRead && (() => {
+        const hasPrev = freeReadInfinite ? freeInfHasPrev : !!prevPos;
+        const hasNext = freeReadInfinite ? freeInfHasNext : !!nextPos;
+        const onPrev = freeReadInfinite
+          ? handleFreeInfPrev
+          : () => prevPos && navigateToChapter(prevPos);
+        const onNext = freeReadInfinite
+          ? handleFreeInfNext
+          : () => nextPos && navigateToChapter(nextPos);
+
+        return (
+          <View style={styles.bibleNavBar}>
+            <TouchableOpacity
+              style={[styles.navArrow, !hasPrev && styles.navArrowHidden]}
+              onPress={onPrev}
+              activeOpacity={0.7}
+              disabled={!hasPrev}
+            >
+              <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
+                <Path
+                  d="M15 18l-6-6 6-6"
+                  stroke={hasPrev ? "#C4A97D" : "transparent"}
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </Svg>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.navCenter}
+              onPress={() => navigation.goBack()}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.navLabel}>{navLabel}</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.navArrow, !hasNext && styles.navArrowHidden]}
+              onPress={onNext}
+              activeOpacity={0.7}
+              disabled={!hasNext}
+            >
+              <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
+                <Path
+                  d="M9 18l6-6-6-6"
+                  stroke={hasNext ? "#C4A97D" : "transparent"}
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </Svg>
+            </TouchableOpacity>
+          </View>
+        );
+      })()}
+
+      {/* Plan mode: nav + complete */}
       {!isFreeRead && (
         <View style={styles.bottomBar}>
+          {multiChapter && (
+            <View style={styles.bibleNavRow}>
+              <TouchableOpacity
+                style={[styles.navArrow, !planHasPrev && styles.navArrowHidden]}
+                onPress={handlePlanPrev}
+                activeOpacity={0.7}
+                disabled={!planHasPrev}
+              >
+                <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
+                  <Path
+                    d="M15 18l-6-6 6-6"
+                    stroke={planHasPrev ? "#C4A97D" : "transparent"}
+                    strokeWidth={2}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </Svg>
+              </TouchableOpacity>
+              <Text style={styles.navLabel}>{planNavLabel}</Text>
+              <TouchableOpacity
+                style={[styles.navArrow, !planHasNext && styles.navArrowHidden]}
+                onPress={handlePlanNext}
+                activeOpacity={0.7}
+                disabled={!planHasNext}
+              >
+                <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
+                  <Path
+                    d="M9 18l6-6-6-6"
+                    stroke={planHasNext ? "#C4A97D" : "transparent"}
+                    strokeWidth={2}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </Svg>
+              </TouchableOpacity>
+            </View>
+          )}
+
           <TouchableOpacity
             style={[styles.completeBtn, allRead && styles.completeBtnReady]}
             onPress={handleComplete}
@@ -280,19 +681,6 @@ export function ReadingScreen({ route, navigation }: Props) {
             >
               {completeBtnText}
             </Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {/* Free read: simple done button */}
-      {isFreeRead && (
-        <View style={styles.bottomBar}>
-          <TouchableOpacity
-            style={[styles.completeBtn, styles.completeBtnReady]}
-            onPress={() => navigation.goBack()}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.completeBtnTextReady}>Done</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -319,8 +707,8 @@ const styles = StyleSheet.create({
     backgroundColor: "#121010",
     padding: 24,
   },
-  loadingText: { color: "#8B7D6B", fontSize: 14, marginTop: 12 },
-  errorText: { color: "#CF6679", fontSize: 16, textAlign: "center" },
+  loadingText: { color: "#8B7D6B", fontSize: 16, marginTop: 12 },
+  errorText: { color: "#CF6679", fontSize: 18, textAlign: "center" },
   retryBtn: {
     marginTop: 20,
     backgroundColor: "#2D2620",
@@ -328,7 +716,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 32,
     borderRadius: 10,
   },
-  retryBtnText: { color: "#C4A97D", fontSize: 15, fontWeight: "600" },
+  retryBtnText: { color: "#C4A97D", fontSize: 16, fontWeight: "600" },
 
   dayHeader: {
     flexDirection: "row",
@@ -336,25 +724,32 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingHorizontal: 20,
     paddingTop: 16,
-    paddingBottom: 8,
+    paddingBottom: 10,
     backgroundColor: "#151210",
   },
   dayLabel: {
-    fontSize: 13,
+    fontSize: 16,
     fontWeight: "600",
     color: "#C4A97D",
     letterSpacing: 0.5,
     flex: 1,
   },
-  progress: { fontSize: 12, color: "#6B8F63", fontWeight: "500" },
+  progress: { fontSize: 14, color: "#6B8F63", fontWeight: "500" },
 
   scrollArea: { flex: 1 },
   scrollContent: { paddingTop: 16 },
   scrollHint: {
     textAlign: "center",
     color: "#4A3F34",
-    fontSize: 13,
+    fontSize: 14,
     marginVertical: 16,
+  },
+
+  chapterDivider: {
+    height: 1,
+    backgroundColor: "#2D2620",
+    marginHorizontal: 40,
+    marginVertical: 8,
   },
 
   studyNotesBtn: {
@@ -363,31 +758,75 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#C4A97D",
     borderRadius: 24,
-    paddingVertical: 12,
-    paddingHorizontal: 24,
+    paddingVertical: 14,
+    paddingHorizontal: 28,
     marginVertical: 16,
   },
   studyNotesBtnText: {
     color: "#C4A97D",
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: "600",
     letterSpacing: 0.3,
   },
 
-  bottomBar: {
-    padding: 16,
-    paddingBottom: 32,
+  // ── Bible nav bar (free read) ──
+  bibleNavBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 12,
+    paddingVertical: 14,
+    paddingBottom: 36,
     backgroundColor: "#151210",
     borderTopWidth: 1,
     borderTopColor: "#2D2620",
   },
+  navArrow: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: "#1C1814",
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+    borderColor: "#2D2620",
+  },
+  navArrowHidden: {
+    opacity: 0,
+  },
+  navCenter: {
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: 10,
+  },
+  navLabel: {
+    color: "#C4A97D",
+    fontSize: 16,
+    fontWeight: "600",
+    letterSpacing: 0.3,
+  },
+
+  // ── Plan mode bottom bar ──
+  bottomBar: {
+    padding: 16,
+    paddingBottom: 36,
+    backgroundColor: "#151210",
+    borderTopWidth: 1,
+    borderTopColor: "#2D2620",
+  },
+  bibleNavRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 12,
+  },
   completeBtn: {
     backgroundColor: "#2D2620",
-    paddingVertical: 16,
-    borderRadius: 12,
+    paddingVertical: 18,
+    borderRadius: 14,
     alignItems: "center",
   },
   completeBtnReady: { backgroundColor: "#C4A97D" },
-  completeBtnText: { color: "#6B5E50", fontSize: 16, fontWeight: "600" },
-  completeBtnTextReady: { color: "#151210", fontSize: 16, fontWeight: "600" },
+  completeBtnText: { color: "#6B5E50", fontSize: 18, fontWeight: "600" },
+  completeBtnTextReady: { color: "#151210", fontSize: 18, fontWeight: "700" },
 });

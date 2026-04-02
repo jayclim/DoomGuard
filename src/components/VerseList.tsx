@@ -1,12 +1,11 @@
 // src/components/VerseList.tsx
 // ---------------------------------------------------------
 // Bible app-style verse rendering:
-//   - Inline paragraph format (verses flow as continuous text)
-//   - Superscript verse numbers in muted color
+//   - Per-verse rows with superscript verse numbers
 //   - Section headings between verse groups
 //   - Red-letter coloring for Jesus's words
 //   - Chapter header: book name above large chapter number
-//   - Drop-cap first verse number is hidden (Bible app convention)
+//   - Paragraph indentation (first verse of each group)
 // ---------------------------------------------------------
 
 import React from "react";
@@ -17,33 +16,13 @@ import { isRedLetterVerse } from "../data/red-letter";
 
 // Font family: bundled Noto Serif on Android, Georgia on iOS
 const SERIF_REGULAR = Platform.select({ ios: "Georgia", default: "NotoSerif_400Regular" });
-const SERIF_BOLD = Platform.select({ ios: "Georgia", default: "NotoSerif_700Bold" });
+// On Android, weight AND style are baked into the font family name.
+// Use NotoSerif_700Bold_Italic directly — do NOT combine with fontWeight/fontStyle.
+const SERIF_BOLD_ITALIC = Platform.select({ ios: "Georgia", default: "NotoSerif_700Bold_Italic" });
 
 interface VerseListProps {
   chapter: Chapter;
   onExplainVerse?: (verseNumber: number) => void;
-}
-
-// ── Unicode superscript digits for true superscript rendering ──
-
-const SUPERSCRIPT_DIGITS: Record<string, string> = {
-  "0": "\u2070",
-  "1": "\u00B9",
-  "2": "\u00B2",
-  "3": "\u00B3",
-  "4": "\u2074",
-  "5": "\u2075",
-  "6": "\u2076",
-  "7": "\u2077",
-  "8": "\u2078",
-  "9": "\u2079",
-};
-
-function toSuperscript(num: number): string {
-  return String(num)
-    .split("")
-    .map((d) => SUPERSCRIPT_DIGITS[d] ?? d)
-    .join("");
 }
 
 // ── Group verses into paragraphs ────────────────────────
@@ -74,13 +53,36 @@ function groupIntoParagraphs(verses: Verse[]): ParagraphGroup[] {
   return groups;
 }
 
+// ── Split a verse list into consecutive prose/poetry runs ──
+
+interface VerseRun {
+  type: "prose" | "poetry";
+  verses: Verse[];
+}
+
+function splitProseAndPoetry(verses: Verse[]): VerseRun[] {
+  const runs: VerseRun[] = [];
+  for (const v of verses) {
+    const type = v.poetryLines ? "poetry" : "prose";
+    const last = runs[runs.length - 1];
+    if (last && last.type === type) {
+      last.verses.push(v);
+    } else {
+      runs.push({ type, verses: [v] });
+    }
+  }
+  return runs;
+}
+
 export function VerseList({ chapter, onExplainVerse }: VerseListProps) {
   const { fontSize } = useFontSize();
   const paragraphs = groupIntoParagraphs(chapter.verses);
-  const lineHeight = Math.round(fontSize * 1.75);
+  const lineHeight = Math.round(fontSize * 1.8);
 
-  // Verse number font size — visible but still superscript-like
-  const verseNumSize = Math.round(fontSize * 0.65);
+  // Verse number size — smaller than body text for superscript look
+  const verseNumSize = Math.round(fontSize * 0.6);
+  // Section heading size — larger than body text
+  const headingSize = Math.round(fontSize * 1.2);
 
   return (
     <View style={styles.container}>
@@ -96,47 +98,104 @@ export function VerseList({ chapter, onExplainVerse }: VerseListProps) {
       {/* ── Verse paragraphs ── */}
       {paragraphs.map((group, gIdx) => (
         <View key={gIdx}>
-          {/* Section heading */}
+          {/* Section heading — bold italic serif, larger than body */}
           {group.heading && (
-            <Text style={styles.sectionHeading}>{group.heading}</Text>
+            <Text
+              style={[
+                styles.sectionHeading,
+                {
+                  fontFamily: SERIF_BOLD_ITALIC,
+                  fontSize: headingSize,
+                  // On iOS, we need explicit weight+style since we use "Georgia" for all variants
+                  ...(Platform.OS === "ios" ? { fontWeight: "700", fontStyle: "italic" } : {}),
+                },
+              ]}
+            >
+              {group.heading}
+            </Text>
           )}
 
-          {/* Paragraph: verses flow as continuous text */}
-          <Text style={[styles.paragraph, { fontSize, lineHeight, fontFamily: SERIF_REGULAR }]}>
-            {group.verses.map((v, vIdx) => {
-              const isJesus =
-                v.isJesusWords ??
-                isRedLetterVerse(chapter.book, chapter.chapter, v.verse);
+          {/* Render runs of prose (inline) and poetry (stacked) */}
+          {splitProseAndPoetry(group.verses).map((run, rIdx) =>
+            run.type === "poetry" ? (
+              <View key={rIdx} style={styles.poetryBlock}>
+                {run.verses.map((v) => {
+                  const isJesus =
+                    v.isJesusWords ??
+                    isRedLetterVerse(chapter.book, chapter.chapter, v.verse);
+                  const lines = v.poetryLines ?? [v.text];
 
-              // First verse of entire chapter — no number shown (Bible app style)
-              const isFirstVerse = gIdx === 0 && vIdx === 0 && v.verse === 1;
-              // Add a thin space before verse numbers (except first verse)
-              const prefix = isFirstVerse ? "" : `\u2009${toSuperscript(v.verse)}\u2009`;
+                  return (
+                    <View key={v.verse} style={styles.poetryVerse}>
+                      {lines.map((line, li) => (
+                        <View
+                          key={li}
+                          style={[
+                            styles.verseRow,
+                            li > 0 && styles.poetryContinuation,
+                          ]}
+                        >
+                          {li === 0 ? (
+                            <Text
+                              style={[
+                                styles.verseNum,
+                                { fontSize: verseNumSize },
+                              ]}
+                            >
+                              {v.verse}
+                            </Text>
+                          ) : (
+                            <View style={{ width: verseNumSize + 10 }} />
+                          )}
+                          <Text
+                            style={[
+                              styles.poetryLine,
+                              { fontSize, lineHeight, fontFamily: SERIF_REGULAR },
+                              isJesus && styles.jesusText,
+                            ]}
+                            onLongPress={() => onExplainVerse?.(v.verse)}
+                          >
+                            {line}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  );
+                })}
+              </View>
+            ) : (
+              <Text
+                key={rIdx}
+                style={[styles.paragraph, { fontSize, lineHeight, fontFamily: SERIF_REGULAR }]}
+              >
+                {gIdx > 0 && rIdx === 0 ? "      " : ""}
+                {run.verses.map((v) => {
+                  const isJesus =
+                    v.isJesusWords ??
+                    isRedLetterVerse(chapter.book, chapter.chapter, v.verse);
 
-              return (
-                <Text
-                  key={v.verse}
-                  onLongPress={() => onExplainVerse?.(v.verse)}
-                >
-                  {/* Superscript verse number using unicode */}
-                  {!isFirstVerse && (
+                  return (
                     <Text
-                      style={[
-                        styles.verseNum,
-                        { fontSize: verseNumSize, lineHeight },
-                      ]}
+                      key={v.verse}
+                      onLongPress={() => onExplainVerse?.(v.verse)}
                     >
-                      {prefix}
+                      <Text
+                        style={[
+                          styles.inlineVerseNum,
+                          { fontSize: verseNumSize, lineHeight: fontSize },
+                        ]}
+                      >
+                        {`  ${v.verse}  `}
+                      </Text>
+                      <Text style={isJesus ? styles.jesusText : undefined}>
+                        {v.text}
+                      </Text>
                     </Text>
-                  )}
-                  {/* Verse text */}
-                  <Text style={isJesus ? styles.jesusText : undefined}>
-                    {v.text}
-                  </Text>
-                </Text>
-              );
-            })}
-          </Text>
+                  );
+                })}
+              </Text>
+            )
+          )}
         </View>
       ))}
     </View>
@@ -145,28 +204,28 @@ export function VerseList({ chapter, onExplainVerse }: VerseListProps) {
 
 const styles = StyleSheet.create({
   container: {
-    paddingHorizontal: 20,
+    paddingHorizontal: 24,
     paddingBottom: 32,
   },
 
   // ── Chapter header ──
   chapterHeader: {
     alignItems: "center",
-    marginTop: 24,
-    marginBottom: 24,
+    marginTop: 28,
+    marginBottom: 28,
   },
   bookName: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: "700",
     color: "#8B7D6B",
     letterSpacing: 3,
-    marginBottom: 6,
+    marginBottom: 8,
   },
   chapterNumber: {
-    fontSize: 52,
+    fontSize: 56,
     fontWeight: "200",
     color: "#E8E0D4",
-    lineHeight: 58,
+    lineHeight: 64,
   },
   headerDivider: {
     width: 40,
@@ -175,32 +234,62 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
 
-  // ── Section heading (sans-serif for contrast with verse text) ──
+  // ── Section heading (bold italic serif, larger than body) ──
+  // Note: fontWeight and fontStyle are NOT set here — on Android they conflict
+  // with the bundled font variant. Applied conditionally inline (iOS only).
   sectionHeading: {
-    fontSize: 17,
-    fontWeight: "700",
     color: "#C4A97D",
-    marginTop: 28,
-    marginBottom: 12,
-    letterSpacing: 0.8,
-    textTransform: "uppercase",
+    marginTop: 32,
+    marginBottom: 14,
+    letterSpacing: 0.3,
   },
 
-  // ── Paragraph (serif for Bible text — font applied inline) ──
+  // ── Verse row (flexbox for superscript alignment) ──
+  verseRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+  },
+
+  // ── Paragraph (inline prose — font applied inline) ──
   paragraph: {
     color: "#E8E0D4",
-    letterSpacing: 0.2,
-    marginBottom: 14,
+    letterSpacing: 0.3,
+    marginBottom: 16,
   },
 
-  // ── Verse number (superscript via unicode) ──
+  // ── Verse number (superscript — top-aligned via parent flex, for poetry rows) ──
   verseNum: {
-    color: "#6B5E50",
-    fontWeight: "600",
+    color: "#8B7D6B",
+    fontWeight: "700",
+    marginRight: 8,
+    marginTop: 2,
+  },
+
+  // ── Inline verse number (for prose paragraphs) ──
+  inlineVerseNum: {
+    color: "#8B7D6B",
+    fontWeight: "700",
   },
 
   // ── Red letter (Jesus's words) ──
   jesusText: {
     color: "#D45B5B",
+  },
+
+  // ── Poetry ──
+  poetryBlock: {
+    marginBottom: 16,
+    paddingLeft: 16,
+  },
+  poetryVerse: {
+    marginBottom: 4,
+  },
+  poetryLine: {
+    flex: 1,
+    color: "#E8E0D4",
+    letterSpacing: 0.3,
+  },
+  poetryContinuation: {
+    paddingLeft: 24,
   },
 });

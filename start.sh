@@ -16,4 +16,4 @@ else
 fi
 
 echo "📦 Building and launching app..."
-npx expo run:android
+npx expo run:android --localhost

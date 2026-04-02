@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+  <!-- Required to query which app is in the foreground -->
+  <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+    tools:ignore="ProtectedPermissions"
+    xmlns:tools="http://schemas.android.com/tools" />
+
+  <!-- Required for the foreground monitoring service -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+  <!-- Required on Android 11+ to enumerate installed apps -->
+  <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+    tools:ignore="QueryAllPackagesPermission"
+    xmlns:tools="http://schemas.android.com/tools" />
+
+  <!-- Required to launch DoomGuard over blocked apps (full-screen intent) -->
+  <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+  <application>
+    <service
+      android:name=".AppMonitorService"
+      android:exported="false"
+      android:foregroundServiceType="specialUse" />
+  </application>
+
+</manifest>

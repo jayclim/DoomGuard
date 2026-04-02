@@ -1,8 +1,9 @@
 // src/services/scripture/BibleAPIClient.ts
 // ---------------------------------------------------------
-// Fetches Bible text from two sources:
+// Fetches Bible text from multiple sources:
+//   - Bundled JSON for NIV, ESV, NKJV (offline, instant)
 //   - wldeh/bible-api (CDN) for public-domain translations
-//   - bolls.life API for NIV, ESV, and other copyrighted ones
+//   - bolls.life API as fallback for NIV/ESV/NKJV
 //
 // The provider picks the right source based on the version.
 // ---------------------------------------------------------
@@ -17,14 +18,43 @@ const WLDEH_BASE = "https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles";
 const BOLLS_BASE = "https://bolls.life/get-chapter";
 
 // Cache version — bump to invalidate stale cached data.
-const CACHE_VERSION = 4;
+const CACHE_VERSION = 7;
 
 // Versions served by bolls.life (uses book IDs 1-66).
-const BOLLS_VERSIONS = new Set(["NIV", "ESV"]);
+const BOLLS_VERSIONS = new Set(["NIV", "ESV", "NKJV"]);
 
 /** Versions use bolls.life format (uppercase, no prefix). */
 function isBollsVersion(version: string): boolean {
   return BOLLS_VERSIONS.has(version);
+}
+
+// ── Bundled Bible data (NIV, ESV, NKJV) ─────────────────
+// Loaded lazily on first access. Each file is ~7MB JSON.
+type BundledBible = Record<string, Record<number, Chapter>>;
+const bundledCache = new Map<string, BundledBible>();
+
+function getBundledBible(version: string): BundledBible | null {
+  if (bundledCache.has(version)) return bundledCache.get(version)!;
+  try {
+    let data: BundledBible;
+    // require() with static paths so Metro can bundle them
+    if (version === "NIV") data = require("../../data/bibles/niv.json");
+    else if (version === "ESV") data = require("../../data/bibles/esv.json");
+    else if (version === "NKJV") data = require("../../data/bibles/nkjv.json");
+    else return null;
+    bundledCache.set(version, data);
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function getFromBundle(version: string, book: string, chapter: number): Chapter | null {
+  const bible = getBundledBible(version);
+  if (!bible) return null;
+  const bookData = bible[book];
+  if (!bookData) return null;
+  return bookData[chapter] ?? null;
 }
 
 /** wldeh API chapter response. */
@@ -44,6 +74,10 @@ interface BollsVerse {
   text: string;
 }
 
+// ── In-memory cache ────────────────────────────────────
+// Avoids repeated AsyncStorage reads within the same session.
+const memoryCache = new Map<string, Chapter>();
+
 export class BibleAPIClient implements IScriptureProvider {
   private version: string;
 
@@ -55,13 +89,31 @@ export class BibleAPIClient implements IScriptureProvider {
 
   async fetchChapter(book: string, chapter: number): Promise<Chapter> {
     const cacheKey = this.cacheKey(book, chapter);
-    const cached = await this.getFromCache(cacheKey);
-    if (cached) return cached;
 
+    // 1. Check in-memory cache (instant)
+    const mem = memoryCache.get(cacheKey);
+    if (mem) return mem;
+
+    // 2. Check bundled local data (NIV/ESV/NKJV — instant, offline)
+    const bundled = getFromBundle(this.version, book, chapter);
+    if (bundled) {
+      memoryCache.set(cacheKey, bundled);
+      return bundled;
+    }
+
+    // 3. Check AsyncStorage cache
+    const cached = await this.getFromCache(cacheKey);
+    if (cached) {
+      memoryCache.set(cacheKey, cached);
+      return cached;
+    }
+
+    // 4. Fetch from network
     const result = isBollsVersion(this.version)
       ? await this.fetchFromBolls(book, chapter)
       : await this.fetchFromWldeh(book, chapter);
 
+    memoryCache.set(cacheKey, result);
     await this.saveToCache(cacheKey, result);
     return result;
   }
@@ -83,6 +135,7 @@ export class BibleAPIClient implements IScriptureProvider {
     return [
       "NIV",      // New International Version (bolls.life)
       "ESV",      // English Standard Version (bolls.life)
+      "NKJV",     // New King James Version (bolls.life)
       "en-kjv",   // King James Version (wldeh)
       "en-bsb",   // Berean Standard Bible (wldeh)
       "en-web",   // World English Bible (wldeh)
@@ -90,6 +143,19 @@ export class BibleAPIClient implements IScriptureProvider {
       "en-bbe",   // Bible in Basic English (wldeh)
       "en-ylt",   // Young's Literal Translation (wldeh)
     ];
+  }
+
+  /** Check if a chapter is already available (bundled, memory, or AsyncStorage). */
+  async isCached(book: string, chapter: number): Promise<boolean> {
+    if (getFromBundle(this.version, book, chapter)) return true;
+    const key = this.cacheKey(book, chapter);
+    if (memoryCache.has(key)) return true;
+    try {
+      const raw = await AsyncStorage.getItem(key);
+      return raw !== null;
+    } catch {
+      return false;
+    }
   }
 
   setVersion(version: string): void {
@@ -177,8 +243,13 @@ export class BibleAPIClient implements IScriptureProvider {
 
     const json: BollsVerse[] = await res.json();
 
+    // Detect poetry chapters: if > 65% of verses have <br/>, the chapter
+    // is predominantly poetry and <br/> tags are line breaks, not headings.
+    const brCount = json.filter((v) => v.text.includes("<br")).length;
+    const isPoetryChapter = json.length > 0 && brCount / json.length > 0.65;
+
     const verses = json.map((v, i) =>
-      this.parseBollsVerse(v, i > 0 ? json[i - 1]?.text : undefined)
+      this.parseBollsVerse(v, isPoetryChapter, i > 0 ? json[i - 1]?.text : undefined)
     );
 
     // If bolls.life returned no paragraph markers, insert heuristic breaks.
@@ -236,57 +307,96 @@ export class BibleAPIClient implements IScriptureProvider {
    * Parse a bolls.life verse, extracting section headings from
    * HTML patterns and detecting paragraph starts.
    *
-   * bolls.life patterns:
-   *   - "Heading Text<br/>Verse text" → section heading + paragraph start
-   *   - "<br/>" within text → poetry line break (not paragraph)
-   *   - Verse starting with uppercase after period → possible paragraph start
+   * Heading detection:
+   *   - Explicit HTML tags (<h2-5>, <b>) → always accepted
+   *   - "Heading Text<br/>Verse text" → accepted when the text before
+   *     <br/> looks like a title: title-case, short (< 80 chars), no
+   *     trailing comma/conjunction (which would indicate poetry).
    */
-  private parseBollsVerse(v: BollsVerse, prevText?: string): Verse {
+  private parseBollsVerse(v: BollsVerse, isPoetryChapter: boolean, prevText?: string): Verse {
     const raw = v.text;
     let heading: string | undefined;
     let text = raw;
     let paragraphStart = false;
 
-    // Detect section headings: text before first <br/> that looks like a title
-    const brMatch = raw.match(/^([^<]+)<br\s*\/?>/i);
-    if (brMatch) {
-      const candidate = brMatch[1].trim();
-      // Heading heuristic: short, no quotes, mostly title-case words
-      if (
-        candidate.length < 80 &&
-        candidate.length > 2 &&
-        !candidate.includes("\u201c") &&
-        !candidate.includes('"') &&
-        !candidate.includes("\u2018") &&
-        /^[A-Z]/.test(candidate)
-      ) {
-        heading = candidate;
-        text = raw.slice(brMatch[0].length);
-        paragraphStart = true;
+    // 1. Explicit HTML heading tags — always accepted
+    const hMatch = raw.match(/^<(?:h[2-5]|b)>([^<]+)<\/(?:h[2-5]|b)>\s*(?:<br\s*\/?>)?\s*/i);
+    if (hMatch) {
+      heading = hMatch[1].trim();
+      text = raw.slice(hMatch[0].length);
+      paragraphStart = true;
+    }
+
+    // 2. <br/> heuristic — detect section headings (skip in poetry chapters
+    //    where <br/> is used for line breaks, not headings)
+    if (!heading && !isPoetryChapter) {
+      const brMatch = raw.match(/^([^<]+?)<br\s*\/?>\s*/i);
+      if (brMatch) {
+        const candidate = brMatch[1].trim();
+        if (this.looksLikeHeading(candidate)) {
+          heading = candidate;
+          text = raw.slice(brMatch[0].length);
+          paragraphStart = true;
+        }
       }
     }
 
-    // Also detect <h3>, <h4>, <b> wrapped headings
-    if (!heading) {
-      const hMatch = raw.match(/^<(?:h[2-5]|b)>([^<]+)<\/(?:h[2-5]|b)>\s*(?:<br\s*\/?>)?\s*/i);
-      if (hMatch) {
-        heading = hMatch[1].trim();
-        text = raw.slice(hMatch[0].length);
-        paragraphStart = true;
+    // Detect poetry: only split into lines in poetry chapters
+    let poetryLines: string[] | undefined;
+    if (isPoetryChapter && text.includes("<br")) {
+      const lines = text
+        .split(/<br\s*\/?>/i)
+        .map((l) => l.replace(/<[^>]*>/g, " ").replace(/\s{2,}/g, " ").trim())
+        .filter((l) => l.length > 0);
+      if (lines.length > 1) {
+        poetryLines = lines;
+        text = lines.join(" ");
+      } else {
+        text = lines[0] ?? "";
       }
+    } else {
+      // Strip remaining HTML tags
+      text = text.replace(/<[^>]*>/g, " ");
+      text = text.replace(/\s{2,}/g, " ");
+      text = text.trim();
     }
-
-    // Strip remaining HTML tags
-    text = text.replace(/<[^>]*>/g, " ");
-    text = text.replace(/\s{2,}/g, " ");
-    text = text.trim();
 
     return {
       verse: v.verse,
       text,
       ...(heading && { heading }),
       ...(paragraphStart && { paragraphStart }),
+      ...(poetryLines && { poetryLines }),
     };
+  }
+
+  /**
+   * Determine if a string before <br/> is a section heading vs poetry.
+   *
+   * Headings: "Salt and Light", "The Beatitudes", "Murder"
+   * Poetry:   "Blessed are those who mourn,", "for they will be comforted."
+   *
+   * Rules:
+   *   - Must be non-empty and < 80 characters
+   *   - Must start with an uppercase letter
+   *   - Must NOT end with comma, semicolon, or conjunction (poetry pattern)
+   *   - Must NOT start with lowercase or a conjunction word (poetry continuation)
+   */
+  private looksLikeHeading(candidate: string): boolean {
+    if (candidate.length === 0 || candidate.length >= 80) return false;
+    // Must start with uppercase
+    if (!/^[A-Z"]/.test(candidate)) return false;
+    // Reject if ends with comma, semicolon — poetry line break
+    if (/[,;]\s*$/.test(candidate)) return false;
+    // Reject if it looks like a full sentence (ends with period + has many words)
+    const words = candidate.split(/\s+/);
+    if (candidate.endsWith(".") && words.length > 8) return false;
+    // Reject if starts with common poetry continuation words
+    const firstWord = words[0].toLowerCase().replace(/[^a-z]/g, "");
+    const poetryStarters = new Set(["and", "but", "or", "for", "nor", "yet", "so", "then", "that", "who", "whom", "whose", "which"]);
+    if (poetryStarters.has(firstWord)) return false;
+    // Accept: short, title-case-ish phrase
+    return true;
   }
 
   /**

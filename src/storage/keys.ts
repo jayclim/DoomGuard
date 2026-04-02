@@ -13,6 +13,7 @@ export const STORAGE_KEYS = {
   FONT_SIZE: "@doomguard/fontSize",
   INSTAGRAM_THEME: "@doomguard/instagramTheme",
   READING_MODE: "@doomguard/readingMode",
+  INFINITE_SCROLL: "@doomguard/infiniteScroll",
 
   // AI provider keys (all saved, one active at a time)
   AI_PROVIDER: "@doomguard/aiProvider",
@@ -22,6 +23,18 @@ export const STORAGE_KEYS = {
   AI_OPENAI_MODEL: "@doomguard/openaiModel",
   AI_GEMINI_KEY: "@doomguard/geminiApiKey",
   AI_GEMINI_MODEL: "@doomguard/geminiModel",
+
+  // Plan configuration
+  PLAN_CONFIG: "@doomguard/planConfig",
+
+  // Extra reading (read-ahead in catch-up mode)
+  EXTRA_READING: "@doomguard/extraReading",
+
+  // App blocker
+  APP_BLOCKER_ENABLED: "@doomguard/appBlockerEnabled",
+
+  // Scripture prefetch progress (JSON: Record<version, lastPrefetchedIndex>)
+  PREFETCH_PROGRESS: "@doomguard/prefetchProgress",
 } as const;
 
 export type AIProviderType = "anthropic" | "openai" | "gemini";
