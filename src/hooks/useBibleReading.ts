@@ -42,22 +42,27 @@ export function useBibleReading(): UseBibleReadingResult {
 
   const check = useCallback(
     async (forceRefresh = false) => {
+      const t0 = Date.now();
       setLoading(true);
       setError(null);
       try {
         const done = await service.isReadingCompleteToday(forceRefresh);
+        console.log(`[PERF] useBibleReading isReadingCompleteToday (${Date.now() - t0}ms)`);
         setIsComplete(done);
         syncToNativeMonitor(done);
 
         const p = await service.getReadingPlan();
+        console.log(`[PERF] useBibleReading getReadingPlan (${Date.now() - t0}ms)`);
         setPlan(p);
 
         const entry = await service.getTodayEntry();
+        console.log(`[PERF] useBibleReading getTodayEntry (${Date.now() - t0}ms)`);
         setTodayEntry(entry);
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : "Unknown error");
       } finally {
         setLoading(false);
+        console.log(`[PERF] useBibleReading check() total (${Date.now() - t0}ms)`);
       }
     },
     [service]

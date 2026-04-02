@@ -16,8 +16,8 @@
 // (Home, DoomGuard, Messages, Profile).
 // ---------------------------------------------------------
 
-import React, { useState, useEffect, useCallback } from "react";
-import { Image, Platform, StyleSheet, Text, TouchableOpacity, View, useColorScheme } from "react-native";
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import { AppState, Image, Platform, StyleSheet, Text, TouchableOpacity, View, useColorScheme } from "react-native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import type { BottomTabBarProps } from "@react-navigation/bottom-tabs";
@@ -37,6 +37,7 @@ import {
   onIgBridgeChange,
   triggerIgAction,
 } from "./igNavBridge";
+import { useAppBlocker } from "../hooks/useAppBlocker";
 
 import type { ReadingMode } from "../domain/models";
 
@@ -395,17 +396,58 @@ function UnifiedTabBar({ state, navigation }: BottomTabBarProps) {
   );
 }
 
+// ── Pending nav handler (checks native overlay target) ──
+
+function usePendingNavTarget(navigate: (name: string) => void) {
+  const { consumePendingNavTarget, available } = useAppBlocker();
+  const appStateRef = useRef(AppState.currentState);
+
+  useEffect(() => {
+    if (!available) return;
+
+    // Check immediately on mount (app just came to foreground from overlay)
+    const target = consumePendingNavTarget();
+    if (target === "instagram") {
+      navigate("Instagram");
+    }
+
+    // Also check when app returns to foreground
+    const sub = AppState.addEventListener("change", (nextState) => {
+      if (appStateRef.current !== "active" && nextState === "active") {
+        const t = consumePendingNavTarget();
+        if (t === "instagram") {
+          navigate("Instagram");
+        }
+      }
+      appStateRef.current = nextState;
+    });
+
+    return () => sub.remove();
+  }, [available]);
+}
+
 // ── DoomGuard Tabs ─────────────────────────────────────
 
 function DoomGuardTabs() {
+  const navRef = useRef<any>(null);
+
+  usePendingNavTarget((name: string) => {
+    navRef.current?.navigate(name);
+  });
+
   return (
     <Tab.Navigator
-      tabBar={(props) => <UnifiedTabBar {...props} />}
+      tabBar={(props) => {
+        // Capture the navigation object from the tab bar props
+        if (!navRef.current) navRef.current = props.navigation;
+        return <UnifiedTabBar {...props} />;
+      }}
       screenOptions={{
         headerShown: false,
         headerStyle: { backgroundColor: "#151210" },
         headerTintColor: "#C4A97D",
         headerTitleStyle: { color: "#E8E0D4", fontWeight: "700" as const, fontSize: 18 },
+        animation: "shift",
       }}
     >
       <Tab.Screen

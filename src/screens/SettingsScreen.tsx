@@ -4,9 +4,10 @@
 // Instagram theme, reset plan.
 // ---------------------------------------------------------
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   Alert,
+  Animated,
   ScrollView,
   StyleSheet,
   Text,
@@ -22,6 +23,7 @@ import type { RootStackParamList } from "../navigation/AppNavigator";
 import { getCommentaryService, getScriptureProvider, getReadingService } from "../services/factory";
 import { STORAGE_KEYS } from "../storage/keys";
 import type { AIProviderType } from "../storage/keys";
+import { getCached, isPreloaded, preloadSettings } from "../storage/preload";
 import { useFontSize } from "../hooks/useFontSize";
 import { usePrefetch } from "../hooks/usePrefetch";
 import type { FontSizeOption } from "../hooks/useFontSize";
@@ -151,7 +153,20 @@ const MODEL_STORAGE: Record<AIProviderType, string> = {
 };
 
 export function SettingsScreen() {
+  const _renderStart = Date.now();
+  console.log(`[PERF] SettingsScreen render START`);
+
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+
+  // Fade-in animation
+  const fadeAnim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(fadeAnim, {
+      toValue: 1,
+      duration: 200,
+      useNativeDriver: true,
+    }).start();
+  }, []);
 
   // AI provider state
   const [activeProvider, setActiveProvider] = useState<AIProviderType>("anthropic");
@@ -188,58 +203,60 @@ export function SettingsScreen() {
   // ── Load saved state ──────────────────────────────────
 
   useEffect(() => {
+    const t0 = Date.now();
     const svc = getCommentaryService();
 
-    // Load active provider
-    AsyncStorage.getItem(STORAGE_KEYS.AI_PROVIDER).then((v) => {
-      if (v === "anthropic" || v === "openai" || v === "gemini") {
-        setActiveProvider(v);
-      }
-    });
-
-    // Load keys
+    // Load keys + models (synchronous from in-memory service state)
+    const loadedKeys = { ...keys };
+    const loadedModels = { ...models };
+    const loadedCustom = { ...customModels };
     for (const p of PROVIDERS) {
       const key = svc.getProviderKey(p);
-      if (key) {
-        setKeys((prev) => ({ ...prev, [p]: key }));
-      }
-    }
-
-    // Load models
-    for (const p of PROVIDERS) {
+      if (key) loadedKeys[p] = key;
       const model = svc.getProviderModel(p);
       if (model) {
-        setModels((prev) => ({ ...prev, [p]: model }));
-        // Check if it's a custom model (not in presets)
+        loadedModels[p] = model;
         const isPreset = PROVIDER_PRESETS[p].models.some((m) => m.id === model);
-        if (!isPreset) {
-          setCustomModels((prev) => ({ ...prev, [p]: true }));
-        }
+        if (!isPreset) loadedCustom[p] = true;
       }
     }
+    setKeys(loadedKeys);
+    setModels(loadedModels);
+    setCustomModels(loadedCustom);
+    console.log(`[PERF] SettingsScreen keys/models loaded (${Date.now() - t0}ms)`);
 
-    // Load Bible version
-    AsyncStorage.getItem(STORAGE_KEYS.BIBLE_VERSION).then((v) => {
-      if (v) setSelectedVersion(v);
-    });
+    // Read from preloaded cache (already batched via multiGet at app start)
+    const applyCache = () => {
+      const provider = getCached(STORAGE_KEYS.AI_PROVIDER);
+      if (provider === "anthropic" || provider === "openai" || provider === "gemini") {
+        setActiveProvider(provider);
+      }
+      const version = getCached(STORAGE_KEYS.BIBLE_VERSION);
+      if (version) setSelectedVersion(version);
+      const theme = getCached(STORAGE_KEYS.INSTAGRAM_THEME);
+      if (theme === "dark" || theme === "light" || theme === "system") setIgTheme(theme);
+      const scroll = getCached(STORAGE_KEYS.INFINITE_SCROLL);
+      if (scroll === "true") setInfiniteScroll(true);
+      console.log(`[PERF] SettingsScreen cache applied (${Date.now() - t0}ms)`);
+    };
 
-    // Load IG theme
-    AsyncStorage.getItem(STORAGE_KEYS.INSTAGRAM_THEME).then((v) => {
-      if (v === "dark" || v === "light" || v === "system") setIgTheme(v);
-    });
-
-    // Load infinite scroll
-    AsyncStorage.getItem(STORAGE_KEYS.INFINITE_SCROLL).then((v) => {
-      if (v === "true") setInfiniteScroll(true);
-    });
+    if (isPreloaded()) {
+      applyCache();
+    } else {
+      preloadSettings().then(applyCache);
+    }
 
     // Load installed apps for blocker groups
     if (appBlocker.available) {
       try {
+        const t1 = Date.now();
         const apps = appBlocker.getInstalledApps();
+        console.log(`[PERF] SettingsScreen getInstalledApps: ${apps.length} apps (${Date.now() - t1}ms)`);
         setInstalledApps(apps);
       } catch {}
     }
+
+    console.log(`[PERF] SettingsScreen useEffect total (${Date.now() - t0}ms)`);
   }, []);
 
   // ── AI provider actions ───────────────────────────────
@@ -329,7 +346,10 @@ export function SettingsScreen() {
 
   // ── Render ────────────────────────────────────────────
 
+  console.log(`[PERF] SettingsScreen render body done (${Date.now() - _renderStart}ms)`);
+
   return (
+    <Animated.View style={{ flex: 1, opacity: fadeAnim }}>
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       {/* App Blocker (Android only) */}
       {appBlocker.available && (
@@ -1011,6 +1031,7 @@ export function SettingsScreen() {
         </TouchableOpacity>
       </View>
     </ScrollView>
+    </Animated.View>
   );
 }
 

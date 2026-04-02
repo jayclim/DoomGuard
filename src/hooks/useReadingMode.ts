@@ -8,6 +8,7 @@ import { useState, useEffect, useCallback } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { ReadingMode } from "../domain/models";
 import { STORAGE_KEYS } from "../storage/keys";
+import { getCached, isPreloaded, preloadSettings } from "../storage/preload";
 
 type Listener = (mode: ReadingMode) => void;
 const listeners = new Set<Listener>();
@@ -22,13 +23,10 @@ function notify(mode: ReadingMode) {
 
 async function loadFromStorage(): Promise<void> {
   if (loaded) return;
-  try {
-    const raw = await AsyncStorage.getItem(STORAGE_KEYS.READING_MODE);
-    if (raw === "on-track" || raw === "catching-up" || raw === "just-read") {
-      currentMode = raw;
-    }
-  } catch {
-    // Non-fatal.
+  if (!isPreloaded()) await preloadSettings();
+  const raw = getCached(STORAGE_KEYS.READING_MODE);
+  if (raw === "on-track" || raw === "catching-up" || raw === "just-read") {
+    currentMode = raw;
   }
   loaded = true;
 }

@@ -104,6 +104,17 @@ class UsageMonitorModule : Module() {
         .apply()
     }
 
+    // ── Pending navigation target ───────────────────────────
+
+    Function("getPendingNavTarget") {
+      val target = prefs.getString(AppMonitorService.KEY_PENDING_NAV, null)
+      // Clear after reading so it only fires once
+      if (target != null) {
+        prefs.edit().remove(AppMonitorService.KEY_PENDING_NAV).apply()
+      }
+      target
+    }
+
     // ── Installed apps list ─────────────────────────────────
 
     Function("getInstalledApps") {

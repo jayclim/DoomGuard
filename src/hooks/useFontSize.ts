@@ -10,6 +10,7 @@
 import { useState, useEffect, useCallback } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { STORAGE_KEYS } from "../storage/keys";
+import { getCached, isPreloaded, preloadSettings } from "../storage/preload";
 
 export type FontSizeOption = "small" | "medium" | "large";
 
@@ -32,13 +33,11 @@ function notify(option: FontSizeOption) {
 
 async function loadFromStorage(): Promise<void> {
   if (loaded) return;
-  try {
-    const raw = await AsyncStorage.getItem(STORAGE_KEYS.FONT_SIZE);
-    if (raw === "small" || raw === "medium" || raw === "large") {
-      currentOption = raw;
-    }
-  } catch {
-    // Non-fatal.
+  // Use preloaded cache if available, otherwise fall back to direct read
+  if (!isPreloaded()) await preloadSettings();
+  const raw = getCached(STORAGE_KEYS.FONT_SIZE);
+  if (raw === "small" || raw === "medium" || raw === "large") {
+    currentOption = raw;
   }
   loaded = true;
 }

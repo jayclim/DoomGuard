@@ -8,6 +8,7 @@ import android.app.Service
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -99,7 +100,7 @@ class AppMonitorService : Service() {
 
     if (foreground in blocked) {
       Log.d(TAG, "poll: BLOCKING $foreground — showing overlay")
-      launchDoomGuard()
+      launchDoomGuard(foreground)
     } else {
       // User navigated away from blocked app (e.g. to home screen)
       removeOverlay()
@@ -151,7 +152,7 @@ class AppMonitorService : Service() {
 
   private var overlayView: View? = null
 
-  private fun launchDoomGuard() {
+  private fun launchDoomGuard(blockedPkg: String) {
     // Show a full-screen overlay window that blocks the app underneath.
     // This uses SYSTEM_ALERT_WINDOW which draws on top of everything
     // without needing to launch an activity (which Android 10+ blocks).
@@ -164,6 +165,8 @@ class AppMonitorService : Service() {
       Log.d(TAG, "launchDoomGuard: overlay already showing")
       return
     }
+
+    val isInstagram = blockedPkg == INSTAGRAM_PACKAGE
 
     try {
       val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -209,20 +212,14 @@ class AppMonitorService : Service() {
         ).toInt()
       }
 
-      // Build overlay UI — minimalistic, centered
-      val layout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER
-        setBackgroundColor(Color.parseColor("#121010"))
-        setPadding(dp(40), dp(80), dp(40), dp(80))
-      }
+      val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
       // Quote text (italic serif)
       val quoteView = TextView(this).apply {
         text = "\u201C${quote.text}\u201D"
         typeface = serifBoldItalic
         setTextColor(Color.parseColor("#C4A97D"))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isLandscape) 16f else 20f)
         gravity = Gravity.CENTER
         setLineSpacing(0f, 1.4f)
         setPadding(0, 0, 0, dp(12))
@@ -230,12 +227,11 @@ class AppMonitorService : Service() {
 
       // Quote reference
       val refView = TextView(this).apply {
-        text = "\u2014 ${quote.ref}"
+        text = "\u2014 ${quote.ref} (${quote.version})"
         typeface = serif
         setTextColor(Color.parseColor("#8B7D6B"))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isLandscape) 12f else 14f)
         gravity = Gravity.CENTER
-        setPadding(0, 0, 0, dp(48))
       }
 
       // Divider line
@@ -243,30 +239,35 @@ class AppMonitorService : Service() {
         setBackgroundColor(Color.parseColor("#2D2620"))
         layoutParams = LinearLayout.LayoutParams(dp(40), dp(1)).apply {
           gravity = Gravity.CENTER
-          bottomMargin = dp(32)
+          bottomMargin = dp(if (isLandscape) 16 else 32)
         }
       }
 
       // Prompt
       val prompt = TextView(this).apply {
-        text = "Complete your reading first"
+        text = if (isInstagram) "Instagram is available inside DoomGuard"
+               else "Complete your reading first"
         typeface = serifBold
         setTextColor(Color.parseColor("#E8E0D4"))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isLandscape) 14f else 16f)
         gravity = Gravity.CENTER
-        setPadding(0, 0, 0, dp(32))
+        setPadding(0, 0, 0, dp(if (isLandscape) 16 else 32))
       }
 
-      // Open DoomGuard button
+      // Primary action button
       val button = TextView(this).apply {
-        text = "Open DoomGuard"
+        text = if (isInstagram) "Open DoomGuard Messages" else "Open DoomGuard"
         typeface = serifBold
         setTextColor(Color.parseColor("#C4A97D"))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isLandscape) 14f else 16f)
         gravity = Gravity.CENTER
         setPadding(dp(32), dp(14), dp(32), dp(14))
         setOnClickListener {
           removeOverlay()
+          // Set pending navigation target so JS knows where to go
+          if (isInstagram) {
+            setPendingNavTarget("instagram")
+          }
           val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
           }
@@ -279,18 +280,62 @@ class AppMonitorService : Service() {
       // Make the button clickable — need to update flags
       params.flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
 
-      layout.addView(quoteView)
-      layout.addView(refView)
-      layout.addView(divider)
-      layout.addView(prompt)
-      layout.addView(button)
+      val rootLayout: View = if (isLandscape) {
+        // Landscape: side-by-side — quote on left, action on right
+        val leftPanel = LinearLayout(this).apply {
+          orientation = LinearLayout.VERTICAL
+          gravity = Gravity.CENTER
+          setPadding(dp(32), dp(24), dp(16), dp(24))
+          addView(quoteView)
+          addView(refView)
+        }
 
-      wm.addView(layout, params)
-      overlayView = layout
-      Log.d(TAG, "launchDoomGuard: overlay shown")
+        val rightPanel = LinearLayout(this).apply {
+          orientation = LinearLayout.VERTICAL
+          gravity = Gravity.CENTER
+          setPadding(dp(16), dp(24), dp(32), dp(24))
+          addView(divider)
+          addView(prompt)
+          addView(button)
+        }
+
+        LinearLayout(this).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER
+          setBackgroundColor(Color.parseColor("#121010"))
+          val halfWeight = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+          addView(leftPanel, halfWeight)
+          addView(rightPanel, halfWeight)
+        }
+      } else {
+        // Portrait: single vertical column
+        val innerLayout = LinearLayout(this).apply {
+          orientation = LinearLayout.VERTICAL
+          gravity = Gravity.CENTER
+          setPadding(dp(40), dp(32), dp(40), dp(32))
+          setBackgroundColor(Color.parseColor("#121010"))
+          addView(quoteView)
+          addView(refView)
+          addView(divider)
+          addView(prompt)
+          addView(button)
+        }
+        innerLayout
+      }
+
+      wm.addView(rootLayout, params)
+      overlayView = rootLayout
+      Log.d(TAG, "launchDoomGuard: overlay shown (isInstagram=$isInstagram)")
     } catch (e: Exception) {
       Log.e(TAG, "launchDoomGuard: overlay failed: ${e.message}")
     }
+  }
+
+  private fun setPendingNavTarget(target: String) {
+    getSharedPreferences(UsageMonitorModule.PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_PENDING_NAV, target)
+      .apply()
   }
 
   private fun removeOverlay() {
@@ -358,7 +403,7 @@ class AppMonitorService : Service() {
     )
   }
 
-  private data class Quote(val text: String, val ref: String)
+  private data class Quote(val text: String, val ref: String, val version: String)
 
   companion object {
     var isRunning = false
@@ -369,23 +414,74 @@ class AppMonitorService : Service() {
     private const val RECENT_THRESHOLD_MS = 5_000L
     private const val NOTIFICATION_ID = 9001
     private const val CHANNEL_ID = "doomguard_monitor"
+    private const val INSTAGRAM_PACKAGE = "com.instagram.android"
+    const val KEY_PENDING_NAV = "pending_nav_target"
 
     private val QUOTES = listOf(
-      Quote("Your word is a lamp to my feet and a light to my path.", "Psalm 119:105"),
-      Quote("Be still, and know that I am God.", "Psalm 46:10"),
-      Quote("I can do all things through Christ who strengthens me.", "Philippians 4:13"),
-      Quote("Trust in the Lord with all your heart, and lean not on your own understanding.", "Proverbs 3:5"),
-      Quote("The Lord is my shepherd; I shall not want.", "Psalm 23:1"),
-      Quote("For where your treasure is, there your heart will be also.", "Matthew 6:21"),
-      Quote("Set your minds on things above, not on earthly things.", "Colossians 3:2"),
-      Quote("Come to me, all you who are weary and burdened, and I will give you rest.", "Matthew 11:28"),
-      Quote("Do not conform to the pattern of this world, but be transformed by the renewing of your mind.", "Romans 12:2"),
-      Quote("But seek first his kingdom and his righteousness, and all these things will be given to you.", "Matthew 6:33"),
-      Quote("The grass withers and the flowers fall, but the word of our God endures forever.", "Isaiah 40:8"),
-      Quote("Be strong and courageous. Do not be afraid; do not be discouraged.", "Joshua 1:9"),
-      Quote("Create in me a pure heart, O God, and renew a steadfast spirit within me.", "Psalm 51:10"),
-      Quote("Let us not become weary in doing good, for at the proper time we will reap a harvest.", "Galatians 6:9"),
-      Quote("Above all else, guard your heart, for everything you do flows from it.", "Proverbs 4:23"),
+      // NIV quotes
+      Quote("Your word is a lamp for my feet, a light on my path.", "Psalm 119:105", "NIV"),
+      Quote("Be still, and know that I am God.", "Psalm 46:10", "NIV"),
+      Quote("I can do all this through him who gives me strength.", "Philippians 4:13", "NIV"),
+      Quote("Trust in the Lord with all your heart and lean not on your own understanding.", "Proverbs 3:5", "NIV"),
+      Quote("The Lord is my shepherd, I lack nothing.", "Psalm 23:1", "NIV"),
+      Quote("For where your treasure is, there your heart will be also.", "Matthew 6:21", "NIV"),
+      Quote("Set your minds on things above, not on earthly things.", "Colossians 3:2", "NIV"),
+      Quote("Come to me, all you who are weary and burdened, and I will give you rest.", "Matthew 11:28", "NIV"),
+      Quote("Do not conform to the pattern of this world, but be transformed by the renewing of your mind.", "Romans 12:2", "NIV"),
+      Quote("But seek first his kingdom and his righteousness, and all these things will be given to you as well.", "Matthew 6:33", "NIV"),
+      Quote("The grass withers and the flowers fall, but the word of our God endures forever.", "Isaiah 40:8", "NIV"),
+      Quote("Have I not commanded you? Be strong and courageous. Do not be afraid; do not be discouraged, for the Lord your God will be with you wherever you go.", "Joshua 1:9", "NIV"),
+      Quote("Create in me a pure heart, O God, and renew a steadfast spirit within me.", "Psalm 51:10", "NIV"),
+      Quote("Let us not become weary in doing good, for at the proper time we will reap a harvest if we do not give up.", "Galatians 6:9", "NIV"),
+      Quote("Above all else, guard your heart, for everything you do flows from it.", "Proverbs 4:23", "NIV"),
+      Quote("For God so loved the world that he gave his one and only Son, that whoever believes in him shall not perish but have eternal life.", "John 3:16", "NIV"),
+      Quote("And we know that in all things God works for the good of those who love him, who have been called according to his purpose.", "Romans 8:28", "NIV"),
+      Quote("The Lord himself goes before you and will be with you; he will never leave you nor forsake you. Do not be afraid; do not be discouraged.", "Deuteronomy 31:8", "NIV"),
+      Quote("For I know the plans I have for you, declares the Lord, plans to prosper you and not to harm you, plans to give you hope and a future.", "Jeremiah 29:11", "NIV"),
+      Quote("He has made everything beautiful in its time. He has also set eternity in the human heart.", "Ecclesiastes 3:11", "NIV"),
+      Quote("Do not be anxious about anything, but in every situation, by prayer and petition, with thanksgiving, present your requests to God.", "Philippians 4:6", "NIV"),
+      Quote("So whether you eat or drink or whatever you do, do it all for the glory of God.", "1 Corinthians 10:31", "NIV"),
+      Quote("The name of the Lord is a fortified tower; the righteous run to it and are safe.", "Proverbs 18:10", "NIV"),
+      Quote("Commit to the Lord whatever you do, and he will establish your plans.", "Proverbs 16:3", "NIV"),
+      Quote("But the fruit of the Spirit is love, joy, peace, forbearance, kindness, goodness, faithfulness, gentleness and self-control.", "Galatians 5:22\u201323", "NIV"),
+      Quote("Cast all your anxiety on him because he cares for you.", "1 Peter 5:7", "NIV"),
+      Quote("Finally, brothers and sisters, whatever is true, whatever is noble, whatever is right, whatever is pure, whatever is lovely, whatever is admirable \u2014 if anything is excellent or praiseworthy \u2014 think about such things.", "Philippians 4:8", "NIV"),
+
+      // ESV quotes
+      Quote("The Lord is my light and my salvation; whom shall I fear?", "Psalm 27:1", "ESV"),
+      Quote("For by grace you have been saved through faith. And this is not your own doing; it is the gift of God.", "Ephesians 2:8", "ESV"),
+      Quote("He gives power to the faint, and to him who has no might he increases strength.", "Isaiah 40:29", "ESV"),
+      Quote("Wait for the Lord; be strong, and let your heart take courage; wait for the Lord!", "Psalm 27:14", "ESV"),
+      Quote("Delight yourself in the Lord, and he will give you the desires of your heart.", "Psalm 37:4", "ESV"),
+      Quote("The steadfast love of the Lord never ceases; his mercies never come to an end; they are new every morning; great is your faithfulness.", "Lamentations 3:22\u201323", "ESV"),
+      Quote("But they who wait for the Lord shall renew their strength; they shall mount up with wings like eagles; they shall run and not be weary; they shall walk and not faint.", "Isaiah 40:31", "ESV"),
+      Quote("And let us not grow weary of doing good, for in due season we will reap, if we do not give up.", "Galatians 6:9", "ESV"),
+      Quote("In all your ways acknowledge him, and he will make straight your paths.", "Proverbs 3:6", "ESV"),
+      Quote("No temptation has overtaken you that is not common to man. God is faithful, and he will not let you be tempted beyond your ability.", "1 Corinthians 10:13", "ESV"),
+      Quote("The Lord is near to the brokenhearted and saves the crushed in spirit.", "Psalm 34:18", "ESV"),
+      Quote("If we confess our sins, he is faithful and just to forgive us our sins and to cleanse us from all unrighteousness.", "1 John 1:9", "ESV"),
+      Quote("For the word of God is living and active, sharper than any two-edged sword.", "Hebrews 4:12", "ESV"),
+      Quote("Count it all joy, my brothers, when you meet trials of various kinds, for you know that the testing of your faith produces steadfastness.", "James 1:2\u20133", "ESV"),
+      Quote("Draw near to God, and he will draw near to you.", "James 4:8", "ESV"),
+
+      // NKJV quotes
+      Quote("I can do all things through Christ who strengthens me.", "Philippians 4:13", "NKJV"),
+      Quote("The Lord is my shepherd; I shall not want.", "Psalm 23:1", "NKJV"),
+      Quote("For God has not given us a spirit of fear, but of power and of love and of a sound mind.", "2 Timothy 1:7", "NKJV"),
+      Quote("The Lord is my rock and my fortress and my deliverer; my God, my strength, in whom I will trust.", "Psalm 18:2", "NKJV"),
+      Quote("Blessed is the man who walks not in the counsel of the ungodly, nor stands in the path of sinners, nor sits in the seat of the scornful.", "Psalm 1:1", "NKJV"),
+      Quote("As iron sharpens iron, so a man sharpens the countenance of his friend.", "Proverbs 27:17", "NKJV"),
+      Quote("The fear of the Lord is the beginning of wisdom, and the knowledge of the Holy One is understanding.", "Proverbs 9:10", "NKJV"),
+      Quote("But those who wait on the Lord shall renew their strength; they shall mount up with wings like eagles.", "Isaiah 40:31", "NKJV"),
+      Quote("And you shall know the truth, and the truth shall make you free.", "John 8:32", "NKJV"),
+      Quote("He who dwells in the secret place of the Most High shall abide under the shadow of the Almighty.", "Psalm 91:1", "NKJV"),
+
+      // KJV quotes
+      Quote("The Lord is my strength and my shield; my heart trusted in him, and I am helped.", "Psalm 28:7", "KJV"),
+      Quote("Thy word have I hid in mine heart, that I might not sin against thee.", "Psalm 119:11", "KJV"),
+      Quote("The earth is the Lord\u2019s, and the fulness thereof; the world, and they that dwell therein.", "Psalm 24:1", "KJV"),
+      Quote("A man\u2019s heart deviseth his way: but the Lord directeth his steps.", "Proverbs 16:9", "KJV"),
+      Quote("The Lord is good, a strong hold in the day of trouble; and he knoweth them that trust in him.", "Nahum 1:7", "KJV"),
     )
   }
 }

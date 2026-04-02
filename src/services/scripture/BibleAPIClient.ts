@@ -38,30 +38,12 @@ function isBollsVersion(version: string): boolean {
 }
 
 // ── Bundled Bible data (NIV, ESV, NKJV) ─────────────────
-// Loaded lazily on first access. Each file is ~7MB JSON.
-type BundledBible = Record<string, Record<number, Chapter>>;
-const bundledCache = new Map<string, BundledBible>();
-
-function getBundledBible(version: string): BundledBible | null {
-  if (bundledCache.has(version)) return bundledCache.get(version)!;
-  try {
-    let data: BundledBible;
-    // require() with static paths so Metro can bundle them
-    if (version === "NIV") data = require("../../data/bibles/niv.json");
-    else if (version === "ESV") data = require("../../data/bibles/esv.json");
-    else if (version === "NKJV") data = require("../../data/bibles/nkjv.json");
-    else return null;
-    bundledCache.set(version, data);
-    return data;
-  } catch {
-    return null;
-  }
-}
+// Per-book lazy loading — only parses the book you're reading (~100-500KB)
+// instead of the entire Bible (~5MB).
+import { getBundledBook } from "../../data/bibles/bundled-books";
 
 function getFromBundle(version: string, book: string, chapter: number): Chapter | null {
-  const bible = getBundledBible(version);
-  if (!bible) return null;
-  const bookData = bible[book];
+  const bookData = getBundledBook(version, book);
   if (!bookData) return null;
   return bookData[chapter] ?? null;
 }
@@ -96,17 +78,40 @@ export class BibleAPIClient implements IScriptureProvider {
 
   // ── IScriptureProvider ──────────────────────────────────
 
+  /** Synchronously get a chapter if it's in memory cache or bundled data. */
+  getChapterSync(book: string, chapter: number): Chapter | null {
+    const cacheKey = this.cacheKey(book, chapter);
+    const mem = memoryCache.get(cacheKey);
+    if (mem) {
+      console.log(`[PERF] getChapterSync HIT memory: ${book} ${chapter}`);
+      return mem;
+    }
+    const bundled = getFromBundle(this.version, book, chapter);
+    if (bundled) {
+      console.log(`[PERF] getChapterSync HIT bundle: ${book} ${chapter}`);
+      memoryCache.set(cacheKey, bundled);
+      return bundled;
+    }
+    console.log(`[PERF] getChapterSync MISS: ${book} ${chapter} (version=${this.version})`);
+    return null;
+  }
+
   async fetchChapter(book: string, chapter: number): Promise<Chapter> {
+    const t0 = Date.now();
     const cacheKey = this.cacheKey(book, chapter);
 
     // 1. Check in-memory cache (instant)
     const mem = memoryCache.get(cacheKey);
-    if (mem) return mem;
+    if (mem) {
+      console.log(`[PERF] fetchChapter memory hit: ${book} ${chapter} (${Date.now() - t0}ms)`);
+      return mem;
+    }
 
     // 2. Check bundled local data (NIV/ESV/NKJV — instant, offline)
     const bundled = getFromBundle(this.version, book, chapter);
     if (bundled) {
       memoryCache.set(cacheKey, bundled);
+      console.log(`[PERF] fetchChapter bundle hit: ${book} ${chapter} (${Date.now() - t0}ms)`);
       return bundled;
     }
 
@@ -114,16 +119,19 @@ export class BibleAPIClient implements IScriptureProvider {
     const cached = await this.getFromCache(cacheKey);
     if (cached) {
       memoryCache.set(cacheKey, cached);
+      console.log(`[PERF] fetchChapter AsyncStorage hit: ${book} ${chapter} (${Date.now() - t0}ms)`);
       return cached;
     }
 
     // 4. Fetch from network
+    console.log(`[PERF] fetchChapter network fetch: ${book} ${chapter}`);
     const result = isBollsVersion(this.version)
       ? await this.fetchFromBolls(book, chapter)
       : await this.fetchFromWldeh(book, chapter);
 
     memoryCache.set(cacheKey, result);
     await this.saveToCache(cacheKey, result);
+    console.log(`[PERF] fetchChapter network done: ${book} ${chapter} (${Date.now() - t0}ms)`);
     return result;
   }
 

@@ -35,7 +35,7 @@ type Props = NativeStackScreenProps<RootStackParamList, "Welcome">;
 
 // ── Step definitions ──────────────────────────────────────
 
-type Step = "intro" | "mode" | "on-track" | "catching-up" | "just-read" | "app-blocker";
+type Step = "intro" | "mode" | "on-track" | "catching-up" | "just-read" | "app-blocker" | "permissions";
 
 const DURATION_OPTIONS = [
   { label: "6 Months", days: 182, desc: "~6 chapters/day" },
@@ -230,9 +230,12 @@ export function WelcomeScreen({ navigation, route }: Props) {
         };
       }
 
-      // Save blocked packages if on Android
+      // Save blocked packages and enable blocker if on Android with permissions
       if (appBlocker.available) {
         appBlocker.updateBlockedPackages(blockedApps);
+        if (appBlocker.hasPermission) {
+          await appBlocker.setEnabled(true);
+        }
       }
 
       const svc = getReadingService() as LocalReadingRepository;
@@ -904,9 +907,91 @@ export function WelcomeScreen({ navigation, route }: Props) {
           </Text>
           <TouchableOpacity
             style={styles.primaryBtn}
+            onPress={() => setStep("permissions")}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.primaryBtnText}>Next</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.backBtn}
+            onPress={() => setStep(selectedMode)}
+            activeOpacity={0.7}
+          >
+            <Text style={styles.backBtnText}>Back</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  };
+
+  const renderPermissions = () => {
+    const usageGranted = appBlocker.hasPermission;
+    const overlayGranted = appBlocker.hasOverlayPermission;
+    const bothGranted = usageGranted && overlayGranted;
+
+    return (
+      <View style={styles.stepContainer}>
+        <ScrollView style={styles.scrollContent} contentContainerStyle={styles.scrollInner}>
+          <Text style={styles.heading}>Grant Permissions</Text>
+          <Text style={styles.subtitle}>
+            DoomGuard needs two permissions to block apps until you finish reading.
+          </Text>
+
+          {/* Usage Access */}
+          <TouchableOpacity
+            style={[styles.permissionCard, usageGranted && styles.permissionCardGranted]}
+            onPress={() => {
+              if (!usageGranted) appBlocker.openPermissionSettings();
+            }}
+            activeOpacity={usageGranted ? 1 : 0.7}
+          >
+            <View style={styles.permissionInfo}>
+              <Text style={[styles.permissionTitle, usageGranted && styles.permissionTitleGranted]}>
+                Usage Access
+              </Text>
+              <Text style={styles.permissionDesc}>
+                Lets DoomGuard detect when you open a blocked app.
+              </Text>
+            </View>
+            <Text style={[styles.permissionStatus, usageGranted && styles.permissionStatusGranted]}>
+              {usageGranted ? "Granted" : "Grant"}
+            </Text>
+          </TouchableOpacity>
+
+          {/* Overlay Permission */}
+          <TouchableOpacity
+            style={[styles.permissionCard, overlayGranted && styles.permissionCardGranted]}
+            onPress={() => {
+              if (!overlayGranted) appBlocker.openOverlaySettings();
+            }}
+            activeOpacity={overlayGranted ? 1 : 0.7}
+          >
+            <View style={styles.permissionInfo}>
+              <Text style={[styles.permissionTitle, overlayGranted && styles.permissionTitleGranted]}>
+                Display Over Other Apps
+              </Text>
+              <Text style={styles.permissionDesc}>
+                Lets DoomGuard appear on top when a blocked app is opened.
+              </Text>
+            </View>
+            <Text style={[styles.permissionStatus, overlayGranted && styles.permissionStatusGranted]}>
+              {overlayGranted ? "Granted" : "Grant"}
+            </Text>
+          </TouchableOpacity>
+
+          {!bothGranted && (
+            <Text style={styles.permissionHint}>
+              Tap each permission to open Settings, then come back here.
+            </Text>
+          )}
+        </ScrollView>
+
+        <View style={styles.bottomSection}>
+          <TouchableOpacity
+            style={[styles.primaryBtn, !bothGranted && styles.primaryBtnDisabled]}
             onPress={handleBegin}
             activeOpacity={0.8}
-            disabled={starting}
+            disabled={starting || !bothGranted}
           >
             <Text style={styles.primaryBtnText}>
               {starting ? "Starting…" : "Start Reading"}
@@ -914,7 +999,7 @@ export function WelcomeScreen({ navigation, route }: Props) {
           </TouchableOpacity>
           <TouchableOpacity
             style={styles.backBtn}
-            onPress={() => setStep(selectedMode)}
+            onPress={() => setStep("app-blocker")}
             activeOpacity={0.7}
           >
             <Text style={styles.backBtnText}>Back</Text>
@@ -939,6 +1024,8 @@ export function WelcomeScreen({ navigation, route }: Props) {
       return renderDailyReading();
     case "app-blocker":
       return renderAppBlocker();
+    case "permissions":
+      return renderPermissions();
   }
 }
 
@@ -1481,5 +1568,54 @@ const styles = StyleSheet.create({
     fontWeight: "500",
     textAlign: "center",
     marginBottom: 12,
+  },
+
+  // Permissions step
+  permissionCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#1C1814",
+    borderRadius: 14,
+    padding: 18,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: "#2D2620",
+  },
+  permissionCardGranted: {
+    borderColor: "#4A6741",
+    backgroundColor: "#1A2418",
+  },
+  permissionInfo: {
+    flex: 1,
+  },
+  permissionTitle: {
+    fontSize: 17,
+    fontWeight: "600",
+    color: "#D4C8B8",
+    marginBottom: 4,
+  },
+  permissionTitleGranted: {
+    color: "#6B8F63",
+  },
+  permissionDesc: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: "#8B7D6B",
+  },
+  permissionStatus: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#C4A97D",
+    marginLeft: 12,
+  },
+  permissionStatusGranted: {
+    color: "#6B8F63",
+  },
+  permissionHint: {
+    fontSize: 14,
+    color: "#8B7D6B",
+    textAlign: "center",
+    marginTop: 16,
+    lineHeight: 20,
   },
 });

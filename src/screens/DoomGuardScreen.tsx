@@ -92,6 +92,7 @@ export function DoomGuardScreen() {
 
   const openReading = useCallback(
     (dayNumber: number) => {
+      console.log(`[PERF] openReading tapped, navigating to Reading day=${dayNumber} at ${Date.now()}`);
       navigation.navigate("Reading", { dayNumber });
     },
     [navigation]

@@ -23,8 +23,12 @@ import { getCommentaryService, getReadingService, getScriptureProvider } from ".
 import { LocalReadingRepository } from "./src/services/local/LocalReadingRepository";
 import { STORAGE_KEYS } from "./src/storage/keys";
 import type { AIProviderType } from "./src/storage/keys";
+import { preloadSettings } from "./src/storage/preload";
 
 SplashScreen.preventAutoHideAsync();
+
+// Kick off preload immediately (before component mounts)
+preloadSettings();
 
 export default function App() {
   const [fontsLoaded] = useFonts({
@@ -42,35 +46,45 @@ export default function App() {
       NavigationBar.setBehaviorAsync("overlay-swipe");
       NavigationBar.setBackgroundColorAsync("#121010");
 
+      // Batch-read all AI keys, models, and settings in one call
+      const allKeys = [
+        STORAGE_KEYS.ANTHROPIC_API_KEY,
+        STORAGE_KEYS.AI_OPENAI_KEY,
+        STORAGE_KEYS.AI_GEMINI_KEY,
+        STORAGE_KEYS.AI_PROVIDER,
+        STORAGE_KEYS.AI_ANTHROPIC_MODEL,
+        STORAGE_KEYS.AI_OPENAI_MODEL,
+        STORAGE_KEYS.AI_GEMINI_MODEL,
+        STORAGE_KEYS.BIBLE_VERSION,
+      ];
+      const results = await AsyncStorage.multiGet(allKeys);
+      const map = new Map(results);
+
       // Restore AI provider keys.
       const svc = getCommentaryService();
-      const anthropicKey = await AsyncStorage.getItem(STORAGE_KEYS.ANTHROPIC_API_KEY);
+      const anthropicKey = map.get(STORAGE_KEYS.ANTHROPIC_API_KEY);
       if (anthropicKey) svc.setProviderKey("anthropic", anthropicKey);
-
-      const openaiKey = await AsyncStorage.getItem(STORAGE_KEYS.AI_OPENAI_KEY);
+      const openaiKey = map.get(STORAGE_KEYS.AI_OPENAI_KEY);
       if (openaiKey) svc.setProviderKey("openai", openaiKey);
-
-      const geminiKey = await AsyncStorage.getItem(STORAGE_KEYS.AI_GEMINI_KEY);
+      const geminiKey = map.get(STORAGE_KEYS.AI_GEMINI_KEY);
       if (geminiKey) svc.setProviderKey("gemini", geminiKey);
 
       // Restore active provider.
-      const activeProvider = await AsyncStorage.getItem(STORAGE_KEYS.AI_PROVIDER);
+      const activeProvider = map.get(STORAGE_KEYS.AI_PROVIDER);
       if (activeProvider === "anthropic" || activeProvider === "openai" || activeProvider === "gemini") {
         svc.setActiveProvider(activeProvider as AIProviderType);
       }
 
       // Restore provider models.
-      const anthropicModel = await AsyncStorage.getItem(STORAGE_KEYS.AI_ANTHROPIC_MODEL);
+      const anthropicModel = map.get(STORAGE_KEYS.AI_ANTHROPIC_MODEL);
       if (anthropicModel) svc.setProviderModel("anthropic", anthropicModel);
-
-      const openaiModel = await AsyncStorage.getItem(STORAGE_KEYS.AI_OPENAI_MODEL);
+      const openaiModel = map.get(STORAGE_KEYS.AI_OPENAI_MODEL);
       if (openaiModel) svc.setProviderModel("openai", openaiModel);
-
-      const geminiModel = await AsyncStorage.getItem(STORAGE_KEYS.AI_GEMINI_MODEL);
+      const geminiModel = map.get(STORAGE_KEYS.AI_GEMINI_MODEL);
       if (geminiModel) svc.setProviderModel("gemini", geminiModel);
 
       // Restore saved Bible version.
-      const version = await AsyncStorage.getItem(STORAGE_KEYS.BIBLE_VERSION);
+      const version = map.get(STORAGE_KEYS.BIBLE_VERSION);
       if (version) {
         getScriptureProvider().setVersion(version);
       }
@@ -83,6 +97,22 @@ export default function App() {
         setInitialRoute("Welcome");
       } else {
         setInitialRoute("DoomGuard");
+
+        // Preload today's reading chapters into memory while splash is still showing.
+        // This warms the bundled book cache + in-memory chapter cache so ReadingScreen
+        // renders instantly when the user taps "Continue Reading".
+        const todayEntry = await readingSvc.getTodayEntry();
+        console.log(`[PERF] App.tsx todayEntry: ${todayEntry ? todayEntry.chapters.length + ' chapters' : 'null'}`);
+        if (todayEntry) {
+          const provider = getScriptureProvider();
+          const preloadStart = Date.now();
+          // Fire all fetches in parallel — don't await, let them resolve in background
+          todayEntry.chapters.forEach((ref) => {
+            provider.fetchChapter(ref.book, ref.chapter)
+              .then(() => console.log(`[PERF] App.tsx preloaded ${ref.book} ${ref.chapter} (${Date.now() - preloadStart}ms)`))
+              .catch(() => {});
+          });
+        }
       }
 
       setReady(true);

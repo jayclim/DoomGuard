@@ -78,37 +78,79 @@ function getNextChapter(pos: BiblePosition): BiblePosition | null {
 
 // ── Component ─────────────────────────────────────────────
 
+const _screenMountTime = Date.now();
+
 export function ReadingScreen({ route, navigation }: Props) {
+  const _renderStart = Date.now();
+  console.log(`[PERF] ReadingScreen render START (${_renderStart - _screenMountTime}ms since module load)`);
+
   const { dayNumber, book, bookDisplay, chapter: freeChapter, readAhead } = route.params;
   const isFreeRead = dayNumber === -1;
   const isReadAhead = isFreeRead && !!readAhead;
   const { infiniteScroll } = useInfiniteScroll();
 
-  // For free read + infinite scroll, load the entire book
+  // For free read + infinite scroll, load cross-book window
   const freeReadInfinite = isFreeRead && infiniteScroll && !!book;
 
-  // The chapter index within the book that was requested (0-indexed)
-  const initialChapterIdx = useMemo(() => {
-    if (!freeReadInfinite || !freeChapter) return 0;
-    return freeChapter - 1; // chapter numbers are 1-indexed
-  }, [freeReadInfinite, freeChapter]);
+  // Build a cross-book chapter window centered on the requested position
+  const CHAPTERS_BEHIND = 5;
+  const CHAPTERS_AHEAD = 10;
+
+  const { crossBookRefs, initialIdx: crossBookInitialIdx } = useMemo(() => {
+    if (!freeReadInfinite || !book || !freeChapter) {
+      return { crossBookRefs: [] as ChapterRef[], initialIdx: 0 };
+    }
+    const bookIdx = BOOKS.findIndex((b) => b.key === book);
+    if (bookIdx < 0) return { crossBookRefs: [] as ChapterRef[], initialIdx: 0 };
+
+    const prefix: ChapterRef[] = [];
+    // Walk backwards
+    let bIdx = bookIdx;
+    let ch = freeChapter - 1;
+    let count = 0;
+    while (count < CHAPTERS_BEHIND && bIdx >= 0) {
+      if (ch < 1) {
+        bIdx--;
+        if (bIdx < 0) break;
+        ch = BOOKS[bIdx].chapters;
+      }
+      prefix.unshift({ book: BOOKS[bIdx].key, bookDisplay: BOOKS[bIdx].name, chapter: ch });
+      ch--;
+      count++;
+    }
+
+    const center: ChapterRef = { book, bookDisplay: BOOKS[bookIdx].name, chapter: freeChapter };
+    const suffix: ChapterRef[] = [];
+    // Walk forwards
+    bIdx = bookIdx;
+    ch = freeChapter + 1;
+    count = 0;
+    while (count < CHAPTERS_AHEAD && bIdx < BOOKS.length) {
+      if (ch > BOOKS[bIdx].chapters) {
+        bIdx++;
+        if (bIdx >= BOOKS.length) break;
+        ch = 1;
+      }
+      suffix.push({ book: BOOKS[bIdx].key, bookDisplay: BOOKS[bIdx].name, chapter: ch });
+      ch++;
+      count++;
+    }
+
+    return { crossBookRefs: [...prefix, center, ...suffix], initialIdx: prefix.length };
+  }, [freeReadInfinite, book, freeChapter]);
+
+  // The chapter index within the window that was requested
+  const initialChapterIdx = freeReadInfinite ? crossBookInitialIdx : 0;
 
   // Build the day entry
   const dayEntry: DayEntry | null = useMemo(() => {
     if (isFreeRead && book) {
       const display = bookDisplay ?? book;
       if (freeReadInfinite) {
-        // Load ALL chapters of this book
-        const bookMeta = BOOKS.find((b) => b.key === book);
-        if (!bookMeta) return null;
-        const allChapters: ChapterRef[] = [];
-        for (let ch = 1; ch <= bookMeta.chapters; ch++) {
-          allChapters.push({ book, bookDisplay: display, chapter: ch });
-        }
         return {
           day: -1,
           label: display,
-          chapters: allChapters,
+          chapters: crossBookRefs,
         };
       }
       if (freeChapter) {
@@ -120,10 +162,12 @@ export function ReadingScreen({ route, navigation }: Props) {
       }
     }
     return dayNumber > 0 ? (getDayEntry(dayNumber) ?? null) : null;
-  }, [dayNumber, isFreeRead, book, bookDisplay, freeChapter, freeReadInfinite]);
+  }, [dayNumber, isFreeRead, book, bookDisplay, freeChapter, freeReadInfinite, crossBookRefs]);
 
   const chapterRefs: ChapterRef[] = dayEntry?.chapters ?? [];
+  console.log(`[PERF] ReadingScreen chapterRefs: ${chapterRefs.length} refs, dayNumber=${dayNumber}`);
   const { chapters, loading, error, refresh: retryScripture } = useScripture(chapterRefs);
+  console.log(`[PERF] ReadingScreen after useScripture: loading=${loading}, chapters=${chapters.length}`);
   const {
     commentary,
     loading: commentaryLoading,
@@ -205,11 +249,13 @@ export function ReadingScreen({ route, navigation }: Props) {
   const currentPosition = useMemo(() => {
     if (!isFreeRead || !book) return null;
     if (freeReadInfinite) {
-      // In infinite scroll, the active chapter index maps to chapter number
-      return getBiblePosition(book, activeChapterIdx + 1);
+      // In cross-book scroll, read position from the active ref
+      const ref = chapterRefs[activeChapterIdx];
+      if (ref) return getBiblePosition(ref.book, ref.chapter);
+      return getBiblePosition(book, freeChapter ?? 1);
     }
     return freeChapter ? getBiblePosition(book, freeChapter) : null;
-  }, [isFreeRead, book, freeChapter, freeReadInfinite, activeChapterIdx]);
+  }, [isFreeRead, book, freeChapter, freeReadInfinite, activeChapterIdx, chapterRefs]);
 
   // For free read non-infinite: prev/next go to prev/next chapter
   // For free read infinite: handled separately below
@@ -223,29 +269,23 @@ export function ReadingScreen({ route, navigation }: Props) {
     return getNextChapter(currentPosition);
   }, [currentPosition, freeReadInfinite]);
 
-  // For free read infinite: arrows scroll within book, navigate at boundaries
+  // For free read infinite: arrows always work within the loaded window
   const freeInfHasPrev = useMemo(() => {
     if (!freeReadInfinite || !currentPosition) return false;
-    // Can scroll to previous chapter OR go to previous book
     return activeChapterIdx > 0 || currentPosition.bookIdx > 0;
   }, [freeReadInfinite, activeChapterIdx, currentPosition]);
 
   const freeInfHasNext = useMemo(() => {
-    if (!freeReadInfinite || !currentPosition || !book) return false;
-    const bookMeta = BOOKS.find((b) => b.key === book);
-    const lastIdx = bookMeta ? bookMeta.chapters - 1 : 0;
-    return activeChapterIdx < lastIdx || currentPosition.bookIdx < BOOKS.length - 1;
-  }, [freeReadInfinite, activeChapterIdx, currentPosition, book]);
+    if (!freeReadInfinite || !currentPosition) return false;
+    return activeChapterIdx < chapterRefs.length - 1 || currentPosition.bookIdx < BOOKS.length - 1;
+  }, [freeReadInfinite, activeChapterIdx, currentPosition, chapterRefs.length]);
 
   // Nav bar label
   const navLabel = useMemo(() => {
     if (!currentPosition) return "";
     const b = BOOKS[currentPosition.bookIdx];
-    if (freeReadInfinite) {
-      return `${b.name} ${activeChapterIdx + 1}`;
-    }
     return `${b.name} ${currentPosition.chapter}`;
-  }, [currentPosition, freeReadInfinite, activeChapterIdx]);
+  }, [currentPosition]);
 
   // ── Free read navigation ────────────────────────────────
 
@@ -388,25 +428,24 @@ export function ReadingScreen({ route, navigation }: Props) {
   // ── Free read infinite: chapter arrows ─────────────────
 
   const handleFreeInfPrev = useCallback(() => {
-    if (!currentPosition) return;
     if (activeChapterIdx > 0) {
       handleSelectChapter(activeChapterIdx - 1);
-    } else if (currentPosition.bookIdx > 0) {
+    } else if (currentPosition && currentPosition.bookIdx > 0) {
+      // At start of window — navigate to previous chapter
       const prevBook = BOOKS[currentPosition.bookIdx - 1];
       navigateToChapter({ bookIdx: currentPosition.bookIdx - 1, chapter: prevBook.chapters });
     }
   }, [activeChapterIdx, currentPosition, handleSelectChapter, navigateToChapter]);
 
   const handleFreeInfNext = useCallback(() => {
-    if (!currentPosition || !book) return;
-    const bookMeta = BOOKS.find((b) => b.key === book);
-    const lastIdx = bookMeta ? bookMeta.chapters - 1 : 0;
-    if (activeChapterIdx < lastIdx) {
+    if (activeChapterIdx < chapterRefs.length - 1) {
       handleSelectChapter(activeChapterIdx + 1);
-    } else if (currentPosition.bookIdx < BOOKS.length - 1) {
-      navigateToChapter({ bookIdx: currentPosition.bookIdx + 1, chapter: 1 });
+    } else if (currentPosition && currentPosition.bookIdx < BOOKS.length - 1) {
+      // At end of window — navigate to next chapter
+      const nextBookIdx = currentPosition.bookIdx + 1;
+      navigateToChapter({ bookIdx: nextBookIdx, chapter: 1 });
     }
-  }, [activeChapterIdx, currentPosition, book, handleSelectChapter, navigateToChapter]);
+  }, [activeChapterIdx, chapterRefs.length, currentPosition, handleSelectChapter, navigateToChapter]);
 
   // ── AI handlers ─────────────────────────────────────────
 
@@ -525,18 +564,31 @@ export function ReadingScreen({ route, navigation }: Props) {
         contentContainerStyle={styles.scrollContent}
       >
         {useInfinite ? (
-          chapters.map((ch, idx) => (
-            <View
-              key={`${ch.book}-${ch.chapter}`}
-              onLayout={(e) => handleChapterLayout(idx, e)}
-            >
-              <VerseList
-                chapter={ch}
-                onExplainVerse={aiAvailable ? handleExplainVerse : undefined}
-              />
-              {idx < chapters.length - 1 && <View style={styles.chapterDivider} />}
-            </View>
-          ))
+          chapters.map((ch, idx) => {
+            const prevCh = idx > 0 ? chapters[idx - 1] : null;
+            const isNewBook = prevCh != null && prevCh.book !== ch.book;
+            return (
+              <View
+                key={`${ch.book}-${ch.chapter}`}
+                onLayout={(e) => handleChapterLayout(idx, e)}
+              >
+                {isNewBook && (
+                  <View style={styles.bookBoundary}>
+                    <View style={styles.bookBoundaryLine} />
+                    <Text style={styles.bookBoundaryText}>{ch.bookDisplay}</Text>
+                    <View style={styles.bookBoundaryLine} />
+                  </View>
+                )}
+                <VerseList
+                  chapter={ch}
+                  onExplainVerse={aiAvailable ? handleExplainVerse : undefined}
+                />
+                {idx < chapters.length - 1 && !isNewBook && (
+                  <View style={styles.chapterDivider} />
+                )}
+              </View>
+            );
+          })
         ) : (
           activeChapter && (
             <VerseList
@@ -750,6 +802,27 @@ const styles = StyleSheet.create({
     backgroundColor: "#2D2620",
     marginHorizontal: 40,
     marginVertical: 8,
+  },
+  bookBoundary: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 20,
+    paddingVertical: 24,
+    marginTop: 12,
+  },
+  bookBoundaryLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: "#C4A97D",
+    opacity: 0.4,
+  },
+  bookBoundaryText: {
+    color: "#C4A97D",
+    fontSize: 20,
+    fontWeight: "700",
+    textAlign: "center",
+    letterSpacing: 0.5,
+    paddingHorizontal: 16,
   },
 
   studyNotesBtn: {

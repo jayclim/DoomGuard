@@ -16,6 +16,7 @@ interface UsageMonitorNative {
   setReadingComplete(complete: boolean): void;
   getBlockedPackages(): string[];
   setBlockedPackages(packages: string[]): void;
+  getPendingNavTarget(): string | null;
   getInstalledApps(): InstalledApp[];
 }
 

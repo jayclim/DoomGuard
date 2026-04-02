@@ -8,6 +8,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { AppState, Platform } from "react-native";
 import { STORAGE_KEYS } from "../storage/keys";
+import { getCached, isPreloaded, preloadSettings } from "../storage/preload";
 import type { InstalledApp } from "../../modules/usage-monitor/src";
 
 type Listener = () => void;
@@ -39,7 +40,9 @@ async function loadState() {
   const mod = getNativeModule();
   if (!mod) return;
 
-  const stored = await AsyncStorage.getItem(STORAGE_KEYS.APP_BLOCKER_ENABLED);
+  // Use preloaded cache instead of individual AsyncStorage read
+  if (!isPreloaded()) await preloadSettings();
+  const stored = getCached(STORAGE_KEYS.APP_BLOCKER_ENABLED);
   enabled = stored === "true";
   hasPermission = mod.hasUsageStatsPermission();
   try { hasOverlayPermission = mod.canDrawOverlays(); } catch {}
@@ -158,6 +161,17 @@ export function useAppBlocker() {
     notify();
   }, []);
 
+  /** Check and consume pending navigation target (set by native overlay) */
+  const consumePendingNavTarget = useCallback((): string | null => {
+    const mod = getNativeModule();
+    if (!mod) return null;
+    try {
+      return mod.getPendingNavTarget();
+    } catch {
+      return null;
+    }
+  }, []);
+
   /** Get list of installed launchable apps */
   const getInstalledApps = useCallback((): InstalledApp[] => {
     const mod = getNativeModule();
@@ -192,6 +206,8 @@ export function useAppBlocker() {
     syncReadingState,
     /** Update blocked packages list */
     updateBlockedPackages,
+    /** Check and consume pending nav target from native overlay */
+    consumePendingNavTarget,
     /** Get all installed launchable apps */
     getInstalledApps,
   };
