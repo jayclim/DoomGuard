@@ -164,36 +164,44 @@ export function VerseList({ chapter, onExplainVerse }: VerseListProps) {
                 })}
               </View>
             ) : (
-              <Text
-                key={rIdx}
-                style={[styles.paragraph, { fontSize, lineHeight, fontFamily: SERIF_REGULAR }]}
-              >
-                {gIdx > 0 && rIdx === 0 ? "      " : ""}
+              /* Prose: words flow via flexWrap, verse numbers top-aligned */
+              <View key={rIdx} style={styles.proseBlock}>
                 {run.verses.map((v) => {
                   const isJesus =
                     v.isJesusWords ??
                     isRedLetterVerse(chapter.book, chapter.chapter, v.verse);
+                  const textStyle = [
+                    styles.word,
+                    { fontSize, lineHeight, fontFamily: SERIF_REGULAR },
+                    isJesus && styles.jesusText,
+                  ];
+                  const words = v.text.split(" ").filter(Boolean);
 
                   return (
-                    <Text
-                      key={v.verse}
-                      onLongPress={() => onExplainVerse?.(v.verse)}
-                    >
+                    <React.Fragment key={v.verse}>
+                      {/* Verse number — top-aligned via alignSelf */}
                       <Text
                         style={[
-                          styles.inlineVerseNum,
-                          { fontSize: verseNumSize, lineHeight: fontSize },
+                          styles.flowVerseNum,
+                          { fontSize: verseNumSize, lineHeight },
                         ]}
                       >
-                        {`  ${v.verse}  `}
+                        {v.verse}
                       </Text>
-                      <Text style={isJesus ? styles.jesusText : undefined}>
-                        {v.text}
-                      </Text>
-                    </Text>
+                      {/* Each word as a separate flex item for natural wrapping */}
+                      {words.map((word, wi) => (
+                        <Text
+                          key={`${v.verse}-${wi}`}
+                          style={textStyle}
+                          onLongPress={() => onExplainVerse?.(v.verse)}
+                        >
+                          {word}{" "}
+                        </Text>
+                      ))}
+                    </React.Fragment>
                   );
                 })}
-              </Text>
+              </View>
             )
           )}
         </View>
@@ -250,14 +258,15 @@ const styles = StyleSheet.create({
     alignItems: "flex-start",
   },
 
-  // ── Paragraph (inline prose — font applied inline) ──
-  paragraph: {
-    color: "#E8E0D4",
-    letterSpacing: 0.3,
+  // ── Prose block (flexWrap for flowing text with superscript verse numbers) ──
+  proseBlock: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "baseline",
     marginBottom: 16,
   },
 
-  // ── Verse number (superscript — top-aligned via parent flex, for poetry rows) ──
+  // ── Verse number (superscript — top-aligned via parent flex) ──
   verseNum: {
     color: "#8B7D6B",
     fontWeight: "700",
@@ -265,10 +274,18 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
 
-  // ── Inline verse number (for prose paragraphs) ──
-  inlineVerseNum: {
+  // ── Flowing verse number (for prose paragraphs — top-aligned via alignSelf) ──
+  flowVerseNum: {
     color: "#8B7D6B",
     fontWeight: "700",
+    alignSelf: "flex-start",
+    marginHorizontal: 4,
+  },
+
+  // ── Word (individual word element in prose flow) ──
+  word: {
+    color: "#E8E0D4",
+    letterSpacing: 0.3,
   },
 
   // ── Red letter (Jesus's words) ──

@@ -51,6 +51,14 @@ function toDisplayName(slug) {
   return `${prefix}${name}`;
 }
 
+// Books where <br/> tags represent genuine poetry line breaks.
+const POETRY_BOOKS = new Set([
+  "job", "psalms", "proverbs", "ecclesiastes", "songofsolomon",
+  "isaiah", "jeremiah", "lamentations", "ezekiel", "daniel",
+  "hosea", "joel", "amos", "obadiah", "jonah", "micah",
+  "nahum", "habakkuk", "zephaniah", "haggai", "zechariah", "malachi",
+]);
+
 function looksLikeHeading(candidate) {
   if (candidate.length === 0 || candidate.length >= 80) return false;
   if (!/^[A-Z"]/.test(candidate)) return false;
@@ -169,9 +177,10 @@ async function downloadVersion(version) {
         try {
           const json = await fetchChapter(version, bookId, ch);
 
-          // Detect poetry chapters (>65% of verses have <br/>)
+          // Detect poetry chapters: must be a known poetry book AND >65% <br/>
           const brCount = json.filter((v) => v.text.includes("<br")).length;
-          const isPoetryChapter = json.length > 0 && brCount / json.length > 0.65;
+          const isPoetryChapter =
+            POETRY_BOOKS.has(slug) && json.length > 0 && brCount / json.length > 0.65;
 
           const verses = json.map((v) =>
             parseBollsVerse(v, isPoetryChapter)

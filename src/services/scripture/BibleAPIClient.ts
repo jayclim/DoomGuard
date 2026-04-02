@@ -23,6 +23,15 @@ const CACHE_VERSION = 7;
 // Versions served by bolls.life (uses book IDs 1-66).
 const BOLLS_VERSIONS = new Set(["NIV", "ESV", "NKJV"]);
 
+// Books where <br/> tags represent genuine poetry line breaks.
+// Other books may use <br/> for genealogies, lists, or formatting — not poetry.
+const POETRY_BOOKS = new Set([
+  "job", "psalms", "proverbs", "ecclesiastes", "songofsolomon",
+  "isaiah", "jeremiah", "lamentations", "ezekiel", "daniel",
+  "hosea", "joel", "amos", "obadiah", "jonah", "micah",
+  "nahum", "habakkuk", "zephaniah", "haggai", "zechariah", "malachi",
+]);
+
 /** Versions use bolls.life format (uppercase, no prefix). */
 function isBollsVersion(version: string): boolean {
   return BOLLS_VERSIONS.has(version);
@@ -243,14 +252,13 @@ export class BibleAPIClient implements IScriptureProvider {
 
     const json: BollsVerse[] = await res.json();
 
-    // Detect poetry chapters: if > 65% of verses have <br/>, the chapter
-    // is predominantly poetry and <br/> tags are line breaks, not headings.
+    // Detect poetry chapters: must be a known poetry book AND > 65% of verses
+    // have <br/>. Non-poetry books use <br/> for genealogies/lists, not poetry.
     const brCount = json.filter((v) => v.text.includes("<br")).length;
-    const isPoetryChapter = json.length > 0 && brCount / json.length > 0.65;
+    const isPoetryChapter =
+      POETRY_BOOKS.has(book) && json.length > 0 && brCount / json.length > 0.65;
 
-    const verses = json.map((v, i) =>
-      this.parseBollsVerse(v, isPoetryChapter, i > 0 ? json[i - 1]?.text : undefined)
-    );
+    const verses = json.map((v) => this.parseBollsVerse(v, isPoetryChapter));
 
     // If bolls.life returned no paragraph markers, insert heuristic breaks.
     const hasParagraphs = verses.some((v) => v.paragraphStart);
@@ -313,7 +321,7 @@ export class BibleAPIClient implements IScriptureProvider {
    *     <br/> looks like a title: title-case, short (< 80 chars), no
    *     trailing comma/conjunction (which would indicate poetry).
    */
-  private parseBollsVerse(v: BollsVerse, isPoetryChapter: boolean, prevText?: string): Verse {
+  private parseBollsVerse(v: BollsVerse, isPoetryChapter: boolean): Verse {
     const raw = v.text;
     let heading: string | undefined;
     let text = raw;
