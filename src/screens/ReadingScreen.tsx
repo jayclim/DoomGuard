@@ -84,7 +84,7 @@ export function ReadingScreen({ route, navigation }: Props) {
   const _renderStart = Date.now();
   console.log(`[PERF] ReadingScreen render START (${_renderStart - _screenMountTime}ms since module load)`);
 
-  const { dayNumber, book, bookDisplay, chapter: freeChapter, readAhead } = route.params;
+  const { dayNumber, book, bookDisplay, chapter: freeChapter, readAhead, initialChapterIdx: paramInitialIdx } = route.params;
   const isFreeRead = dayNumber === -1;
   const isReadAhead = isFreeRead && !!readAhead;
   const { infiniteScroll } = useInfiniteScroll();
@@ -179,9 +179,10 @@ export function ReadingScreen({ route, navigation }: Props) {
   const { recordCompletion } = useStreak();
 
   const [activeChapterIdx, setActiveChapterIdx] = useState(
-    freeReadInfinite ? initialChapterIdx : 0
+    freeReadInfinite ? initialChapterIdx : (paramInitialIdx ?? 0)
   );
   const [readChapters, setReadChapters] = useState<Set<number>>(new Set());
+  const [restoredPartialProgress, setRestoredPartialProgress] = useState(false);
   const [showCommentary, setShowCommentary] = useState(false);
   const [verseExplanation, setVerseExplanation] = useState<string | null>(null);
   const [hasScrolledToInitial, setHasScrolledToInitial] = useState(!freeReadInfinite);
@@ -197,6 +198,43 @@ export function ReadingScreen({ route, navigation }: Props) {
   const multiChapter = chapterRefs.length > 1;
   const useInfinite = infiniteScroll && multiChapter;
   const allRead = readChapters.size >= chapterRefs.length;
+
+  // ── Restore partial progress on mount (plan mode only) ──
+
+  useEffect(() => {
+    if (isFreeRead || restoredPartialProgress) return;
+    const svc = getReadingService() as LocalReadingRepository;
+    svc.getPartialProgress(dayNumber).then((indices) => {
+      if (indices.length > 0) {
+        setReadChapters(new Set(indices));
+        // Jump to first unread chapter
+        const firstUnread = chapterRefs.findIndex((_, i) => !indices.includes(i));
+        if (firstUnread > 0) {
+          if (useInfinite) {
+            // For infinite scroll, defer scroll until layout settles
+            setTimeout(() => {
+              const offset = chapterOffsets.current[firstUnread];
+              if (offset != null) {
+                scrollRef.current?.scrollTo({ y: offset, animated: false });
+              }
+            }, 400);
+          } else {
+            setActiveChapterIdx(firstUnread);
+          }
+        }
+      }
+      setRestoredPartialProgress(true);
+    });
+  }, [isFreeRead, dayNumber, restoredPartialProgress, chapterRefs, useInfinite]);
+
+  // ── Persist partial progress when chapters are read ──
+
+  useEffect(() => {
+    if (isFreeRead || !restoredPartialProgress) return;
+    if (readChapters.size === 0) return;
+    const svc = getReadingService() as LocalReadingRepository;
+    svc.savePartialProgress(dayNumber, Array.from(readChapters));
+  }, [isFreeRead, dayNumber, readChapters, restoredPartialProgress]);
 
   // ── Scroll to initial chapter after layout (free read infinite) ──
 

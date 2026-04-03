@@ -51,6 +51,7 @@ export type RootStackParamList = {
     bookDisplay?: string;
     chapter?: number;
     readAhead?: boolean;
+    initialChapterIdx?: number;
   };
   PlanViewer: undefined;
 };

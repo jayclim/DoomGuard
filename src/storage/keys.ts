@@ -30,6 +30,9 @@ export const STORAGE_KEYS = {
   // Extra reading (read-ahead in catch-up mode)
   EXTRA_READING: "@doomguard/extraReading",
 
+  // Partial chapter progress per day (JSON: { [dayNumber]: number[] })
+  PARTIAL_PROGRESS: "@doomguard/partialProgress",
+
   // App blocker
   APP_BLOCKER_ENABLED: "@doomguard/appBlockerEnabled",
 

@@ -51,6 +51,7 @@ export function DoomGuardScreen() {
   const [verseLoading, setVerseLoading] = useState(true);
   const [planConfig, setPlanConfig] = useState<PlanConfig | null>(null);
   const [extraChapters, setExtraChapters] = useState(0);
+  const [partialProgress, setPartialProgress] = useState<number[]>([]);
 
   // Refresh data on focus
   useFocusEffect(useCallback(() => {
@@ -63,6 +64,16 @@ export function DoomGuardScreen() {
       .then(setMissedDays)
       .catch(() => setMissedDays([]));
   }, [refresh]));
+
+  // Load partial progress for today's reading
+  useFocusEffect(useCallback(() => {
+    if (!todayEntry || isComplete) {
+      setPartialProgress([]);
+      return;
+    }
+    const svc = getReadingService() as LocalReadingRepository;
+    svc.getPartialProgress(todayEntry.day).then(setPartialProgress).catch(() => setPartialProgress([]));
+  }, [todayEntry, isComplete]));
 
   // Fetch verse of the day
   useEffect(() => {
@@ -91,9 +102,9 @@ export function DoomGuardScreen() {
   }, []);
 
   const openReading = useCallback(
-    (dayNumber: number) => {
+    (dayNumber: number, initialChapterIdx?: number) => {
       console.log(`[PERF] openReading tapped, navigating to Reading day=${dayNumber} at ${Date.now()}`);
-      navigation.navigate("Reading", { dayNumber });
+      navigation.navigate("Reading", { dayNumber, initialChapterIdx });
     },
     [navigation]
   );
@@ -204,12 +215,23 @@ export function DoomGuardScreen() {
           <>
             <Text style={styles.cardLabel}>{todayEntry.label}</Text>
             <View style={styles.chapterList}>
-              {todayEntry.chapters.map((ch, i) => (
-                <Text key={i} style={styles.chapterItem}>
-                  {ch.bookDisplay} {ch.chapter}
-                </Text>
-              ))}
+              {todayEntry.chapters.map((ch, i) => {
+                const isRead = partialProgress.includes(i);
+                return (
+                  <View key={i} style={[styles.chapterPill, isRead && styles.chapterPillRead]}>
+                    {isRead && <Text style={styles.chapterCheck}>&#10003; </Text>}
+                    <Text style={[styles.chapterItem, isRead && styles.chapterItemRead]}>
+                      {ch.bookDisplay} {ch.chapter}
+                    </Text>
+                  </View>
+                );
+              })}
             </View>
+            {partialProgress.length > 0 && !isComplete && (
+              <Text style={styles.partialCounter}>
+                {partialProgress.length}/{todayEntry.chapters.length} chapters read
+              </Text>
+            )}
             {isComplete ? (
               isCatchUp ? (
                 <>
@@ -234,7 +256,10 @@ export function DoomGuardScreen() {
             ) : (
               <TouchableOpacity
                 style={styles.readBtn}
-                onPress={() => openReading(todayDay)}
+                onPress={() => {
+                  const firstUnread = todayEntry!.chapters.findIndex((_, i) => !partialProgress.includes(i));
+                  openReading(todayDay, firstUnread > 0 ? firstUnread : undefined);
+                }}
                 activeOpacity={0.8}
               >
                 <Text style={styles.readBtnText}>Continue Reading</Text>
@@ -439,13 +464,35 @@ const styles = StyleSheet.create({
   cardMuted: { fontSize: 14, color: "#8B7D6B", marginBottom: 10, lineHeight: 20 },
 
   chapterList: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginBottom: 16 },
-  chapterItem: {
-    fontSize: 15,
-    color: "#D4C8B8",
+  chapterPill: {
+    flexDirection: "row",
+    alignItems: "center",
     backgroundColor: "#2D2620",
     paddingVertical: 6,
     paddingHorizontal: 14,
     borderRadius: 8,
+  },
+  chapterPillRead: {
+    backgroundColor: "#1A2418",
+    borderWidth: 1,
+    borderColor: "#4A6741",
+  },
+  chapterCheck: {
+    fontSize: 13,
+    color: "#6B8F63",
+  },
+  chapterItem: {
+    fontSize: 15,
+    color: "#D4C8B8",
+  },
+  chapterItemRead: {
+    color: "#6B8F63",
+  },
+  partialCounter: {
+    fontSize: 14,
+    color: "#6B8F63",
+    fontWeight: "500",
+    marginBottom: 12,
   },
 
   completedBadge: {

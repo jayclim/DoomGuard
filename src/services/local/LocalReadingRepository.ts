@@ -32,6 +32,7 @@ const KEYS = {
   START_DATE: STORAGE_KEYS.START_DATE,
   PLAN_CONFIG: STORAGE_KEYS.PLAN_CONFIG,
   EXTRA_READING: STORAGE_KEYS.EXTRA_READING,
+  PARTIAL_PROGRESS: STORAGE_KEYS.PARTIAL_PROGRESS,
 } as const;
 
 const DEFAULT_CONFIG: PlanConfig = {
@@ -105,6 +106,7 @@ export class LocalReadingRepository implements IBibleReadingService {
     await this.ensureLoaded();
     this.completedDays.add(dayNumber);
     await this.persistCompletedDays();
+    await this.clearPartialProgress(dayNumber);
   }
 
   // ── Plan start date management ──────────────────────────
@@ -143,7 +145,7 @@ export class LocalReadingRepository implements IBibleReadingService {
     this.startDate = null;
     this.planConfig = DEFAULT_CONFIG;
     this.loaded = false;
-    await AsyncStorage.multiRemove([KEYS.COMPLETED_DAYS, KEYS.START_DATE, KEYS.PLAN_CONFIG, KEYS.EXTRA_READING]);
+    await AsyncStorage.multiRemove([KEYS.COMPLETED_DAYS, KEYS.START_DATE, KEYS.PLAN_CONFIG, KEYS.EXTRA_READING, KEYS.PARTIAL_PROGRESS]);
     const plan = generatePlan(365, 0);
     setActivePlan(plan, 365);
     setOriginalPlan(plan);
@@ -211,6 +213,44 @@ export class LocalReadingRepository implements IBibleReadingService {
   async getAllCompletedDayNumbers(): Promise<number[]> {
     await this.ensureLoaded();
     return Array.from(this.completedDays).sort((a, b) => a - b);
+  }
+
+  // ── Partial chapter progress ───────────────────────────
+
+  /** Save which chapter indices have been read for a given day. */
+  async savePartialProgress(dayNumber: number, readIndices: number[]): Promise<void> {
+    try {
+      const all = await this.loadAllPartialProgress();
+      all[dayNumber] = readIndices;
+      await AsyncStorage.setItem(KEYS.PARTIAL_PROGRESS, JSON.stringify(all));
+    } catch { /* ignore */ }
+  }
+
+  /** Get read chapter indices for a given day. */
+  async getPartialProgress(dayNumber: number): Promise<number[]> {
+    try {
+      const all = await this.loadAllPartialProgress();
+      return all[dayNumber] ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** Clear partial progress for a day (called when day is marked complete). */
+  async clearPartialProgress(dayNumber: number): Promise<void> {
+    try {
+      const all = await this.loadAllPartialProgress();
+      delete all[dayNumber];
+      await AsyncStorage.setItem(KEYS.PARTIAL_PROGRESS, JSON.stringify(all));
+    } catch { /* ignore */ }
+  }
+
+  private async loadAllPartialProgress(): Promise<Record<number, number[]>> {
+    try {
+      const raw = await AsyncStorage.getItem(KEYS.PARTIAL_PROGRESS);
+      if (raw) return JSON.parse(raw);
+    } catch { /* ignore */ }
+    return {};
   }
 
   // ── Private ─────────────────────────────────────────────
