@@ -74,7 +74,7 @@ function splitProseAndPoetry(verses: Verse[]): VerseRun[] {
   return runs;
 }
 
-export function VerseList({ chapter, onExplainVerse }: VerseListProps) {
+function VerseListInner({ chapter, onExplainVerse }: VerseListProps) {
   const { fontSize } = useFontSize();
   const paragraphs = groupIntoParagraphs(chapter.verses);
   const lineHeight = Math.round(fontSize * 1.8);
@@ -209,6 +209,8 @@ export function VerseList({ chapter, onExplainVerse }: VerseListProps) {
     </View>
   );
 }
+
+export const VerseList = React.memo(VerseListInner);
 
 const styles = StyleSheet.create({
   container: {

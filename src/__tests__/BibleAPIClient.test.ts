@@ -1,8 +1,9 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { BibleAPIClient } from "../services/scripture/BibleAPIClient";
+import { BibleAPIClient, _clearMemoryCacheForTests } from "../services/scripture/BibleAPIClient";
 
 beforeEach(async () => {
   await AsyncStorage.clear();
+  _clearMemoryCacheForTests();
   (global.fetch as jest.Mock) = jest.fn();
 });
 

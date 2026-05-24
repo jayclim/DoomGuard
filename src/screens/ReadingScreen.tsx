@@ -15,7 +15,6 @@ import React, { useState, useCallback, useRef, useMemo, useEffect } from "react"
 import {
   ActivityIndicator,
   Alert,
-  LayoutChangeEvent,
   NativeScrollEvent,
   NativeSyntheticEvent,
   ScrollView,
@@ -23,7 +22,9 @@ import {
   Text,
   TouchableOpacity,
   View,
+  ViewToken,
 } from "react-native";
+import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import Svg, { Path } from "react-native-svg";
 import * as Haptics from "expo-haptics";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
@@ -39,6 +40,7 @@ import { useInfiniteScroll } from "../hooks/useInfiniteScroll";
 import { VerseList } from "../components/VerseList";
 import { ChapterNav } from "../components/ChapterNav";
 import { CommentaryPanel } from "../components/CommentaryPanel";
+import { SkeletonChapter } from "../components/SkeletonChapter";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Reading">;
 
@@ -78,13 +80,10 @@ function getNextChapter(pos: BiblePosition): BiblePosition | null {
 
 // ── Component ─────────────────────────────────────────────
 
-const _screenMountTime = Date.now();
+const VIEWABILITY_CONFIG = { viewAreaCoveragePercentThreshold: 50 };
 
 export function ReadingScreen({ route, navigation }: Props) {
-  const _renderStart = Date.now();
-  console.log(`[PERF] ReadingScreen render START (${_renderStart - _screenMountTime}ms since module load)`);
-
-  const { dayNumber, book, bookDisplay, chapter: freeChapter, readAhead, initialChapterIdx: paramInitialIdx } = route.params;
+  const { dayNumber, book, bookDisplay, chapter: freeChapter, readAhead, initialChapterIdx: paramInitialIdx, fromCitation } = route.params;
   const isFreeRead = dayNumber === -1;
   const isReadAhead = isFreeRead && !!readAhead;
   const { infiniteScroll } = useInfiniteScroll();
@@ -93,8 +92,6 @@ export function ReadingScreen({ route, navigation }: Props) {
   const freeReadInfinite = isFreeRead && infiniteScroll && !!book;
 
   // Build a cross-book chapter window centered on the requested position
-  const CHAPTERS_BEHIND = 5;
-  const CHAPTERS_AHEAD = 10;
 
   const { crossBookRefs, initialIdx: crossBookInitialIdx } = useMemo(() => {
     if (!freeReadInfinite || !book || !freeChapter) {
@@ -103,37 +100,20 @@ export function ReadingScreen({ route, navigation }: Props) {
     const bookIdx = BOOKS.findIndex((b) => b.key === book);
     if (bookIdx < 0) return { crossBookRefs: [] as ChapterRef[], initialIdx: 0 };
 
+    // Window spans the entire current book
+    const bookName = BOOKS[bookIdx].name;
+    const totalChapters = BOOKS[bookIdx].chapters;
+
     const prefix: ChapterRef[] = [];
-    // Walk backwards
-    let bIdx = bookIdx;
-    let ch = freeChapter - 1;
-    let count = 0;
-    while (count < CHAPTERS_BEHIND && bIdx >= 0) {
-      if (ch < 1) {
-        bIdx--;
-        if (bIdx < 0) break;
-        ch = BOOKS[bIdx].chapters;
-      }
-      prefix.unshift({ book: BOOKS[bIdx].key, bookDisplay: BOOKS[bIdx].name, chapter: ch });
-      ch--;
-      count++;
+    for (let c = 1; c < freeChapter; c++) {
+      prefix.push({ book, bookDisplay: bookName, chapter: c });
     }
 
-    const center: ChapterRef = { book, bookDisplay: BOOKS[bookIdx].name, chapter: freeChapter };
+    const center: ChapterRef = { book, bookDisplay: bookName, chapter: freeChapter };
+
     const suffix: ChapterRef[] = [];
-    // Walk forwards
-    bIdx = bookIdx;
-    ch = freeChapter + 1;
-    count = 0;
-    while (count < CHAPTERS_AHEAD && bIdx < BOOKS.length) {
-      if (ch > BOOKS[bIdx].chapters) {
-        bIdx++;
-        if (bIdx >= BOOKS.length) break;
-        ch = 1;
-      }
-      suffix.push({ book: BOOKS[bIdx].key, bookDisplay: BOOKS[bIdx].name, chapter: ch });
-      ch++;
-      count++;
+    for (let c = freeChapter + 1; c <= totalChapters; c++) {
+      suffix.push({ book, bookDisplay: bookName, chapter: c });
     }
 
     return { crossBookRefs: [...prefix, center, ...suffix], initialIdx: prefix.length };
@@ -165,9 +145,10 @@ export function ReadingScreen({ route, navigation }: Props) {
   }, [dayNumber, isFreeRead, book, bookDisplay, freeChapter, freeReadInfinite, crossBookRefs]);
 
   const chapterRefs: ChapterRef[] = dayEntry?.chapters ?? [];
-  console.log(`[PERF] ReadingScreen chapterRefs: ${chapterRefs.length} refs, dayNumber=${dayNumber}`);
-  const { chapters, loading, error, refresh: retryScripture } = useScripture(chapterRefs);
-  console.log(`[PERF] ReadingScreen after useScripture: loading=${loading}, chapters=${chapters.length}`);
+  // Progressive loading: resolve center chapter first, load neighbors in background
+  const centerIdx = freeReadInfinite ? initialChapterIdx : (paramInitialIdx ?? 0);
+  const scriptureOpts = chapterRefs.length > 1 ? { centerIndex: centerIdx } : undefined;
+  const { chapters, loading, error, refresh: retryScripture } = useScripture(chapterRefs, scriptureOpts);
   const {
     commentary,
     loading: commentaryLoading,
@@ -185,19 +166,17 @@ export function ReadingScreen({ route, navigation }: Props) {
   const [restoredPartialProgress, setRestoredPartialProgress] = useState(false);
   const [showCommentary, setShowCommentary] = useState(false);
   const [verseExplanation, setVerseExplanation] = useState<string | null>(null);
-  const [hasScrolledToInitial, setHasScrolledToInitial] = useState(!freeReadInfinite);
   const [extraChaptersRead, setExtraChaptersRead] = useState(0);
   const scrollRef = useRef<ScrollView>(null);
+  const flashListRef = useRef<FlashListRef<number>>(null);
   const readAheadTracked = useRef<Set<number>>(new Set());
-
-  // Track chapter Y offsets for infinite scroll
-  const chapterOffsets = useRef<number[]>([]);
-  const layoutCount = useRef(0);
+  const maxSeenIdxRef = useRef(0);
 
   const activeChapter: Chapter | null = chapters[activeChapterIdx] ?? null;
   const multiChapter = chapterRefs.length > 1;
   const useInfinite = infiniteScroll && multiChapter;
   const allRead = readChapters.size >= chapterRefs.length;
+  const loadedCount = chapters.filter(Boolean).length;
 
   // ── Restore partial progress on mount (plan mode only) ──
 
@@ -211,13 +190,9 @@ export function ReadingScreen({ route, navigation }: Props) {
         const firstUnread = chapterRefs.findIndex((_, i) => !indices.includes(i));
         if (firstUnread > 0) {
           if (useInfinite) {
-            // For infinite scroll, defer scroll until layout settles
             setTimeout(() => {
-              const offset = chapterOffsets.current[firstUnread];
-              if (offset != null) {
-                scrollRef.current?.scrollTo({ y: offset, animated: false });
-              }
-            }, 400);
+              flashListRef.current?.scrollToIndex({ index: firstUnread, animated: false });
+            }, 200);
           } else {
             setActiveChapterIdx(firstUnread);
           }
@@ -226,6 +201,9 @@ export function ReadingScreen({ route, navigation }: Props) {
       setRestoredPartialProgress(true);
     });
   }, [isFreeRead, dayNumber, restoredPartialProgress, chapterRefs, useInfinite]);
+
+  // ── Reset high-water mark when chapter list changes ──
+  useEffect(() => { maxSeenIdxRef.current = 0; }, [chapterRefs]);
 
   // ── Persist partial progress when chapters are read ──
 
@@ -236,20 +214,7 @@ export function ReadingScreen({ route, navigation }: Props) {
     svc.savePartialProgress(dayNumber, Array.from(readChapters));
   }, [isFreeRead, dayNumber, readChapters, restoredPartialProgress]);
 
-  // ── Scroll to initial chapter after layout (free read infinite) ──
-
-  useEffect(() => {
-    if (!freeReadInfinite || hasScrolledToInitial || chapters.length === 0) return;
-    // Wait for layouts to settle, then scroll
-    const timer = setTimeout(() => {
-      const offset = chapterOffsets.current[initialChapterIdx];
-      if (offset != null && offset > 0) {
-        scrollRef.current?.scrollTo({ y: offset, animated: false });
-      }
-      setHasScrolledToInitial(true);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [freeReadInfinite, hasScrolledToInitial, chapters.length, initialChapterIdx]);
+  // Scroll-to-center is handled in handleChapterLayout when center chapter lays out
 
   // ── Read-ahead: load existing count + exclude prior chapters ────
 
@@ -343,79 +308,72 @@ export function ReadingScreen({ route, navigation }: Props) {
 
   // ── Scroll tracking ─────────────────────────────────────
 
+  // Single-chapter (non-infinite) bottom-reach detection
   const checkScrollCompletion = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const { contentOffset, layoutMeasurement, contentSize } = e.nativeEvent;
       const distanceFromBottom =
         contentSize.height - layoutMeasurement.height - contentOffset.y;
-
-      if (useInfinite) {
-        // Track which chapter is visible
-        const scrollY = contentOffset.y;
-        const offsets = chapterOffsets.current;
-        if (offsets.length > 0) {
-          let visibleIdx = 0;
-          for (let i = offsets.length - 1; i >= 0; i--) {
-            if (scrollY >= (offsets[i] ?? 0) - 100) {
-              visibleIdx = i;
-              break;
-            }
-          }
-          if (visibleIdx !== activeChapterIdx) {
-            setActiveChapterIdx(visibleIdx);
-          }
-        }
-
-        // Plan mode + read-ahead: mark each chapter as read once scrolled past it
-        if (!isFreeRead || isReadAhead) {
-          const offsets = chapterOffsets.current;
-          const viewBottom = contentOffset.y + layoutMeasurement.height;
-          setReadChapters((prev) => {
-            let changed = false;
-            const next = new Set(prev);
-            for (let i = 0; i < chapterRefs.length; i++) {
-              if (next.has(i)) continue;
-              // Last chapter: mark read when near the bottom of the scroll
-              if (i === chapterRefs.length - 1) {
-                if (distanceFromBottom < 150) {
-                  next.add(i);
-                  changed = true;
-                }
-              } else {
-                // Mark chapter read when the next chapter's top is within view
-                const nextOffset = offsets[i + 1];
-                if (nextOffset != null && viewBottom >= nextOffset) {
-                  next.add(i);
-                  changed = true;
-                }
-              }
-            }
-            return changed ? next : prev;
-          });
-        }
-      } else {
-        // Single chapter mode: mark as read when near bottom
-        if ((!isFreeRead || isReadAhead) && distanceFromBottom < 150) {
-          setReadChapters((prev) => {
-            if (prev.has(activeChapterIdx)) return prev;
-            const next = new Set(prev);
-            next.add(activeChapterIdx);
-            return next;
-          });
-        }
+      if ((!isFreeRead || isReadAhead) && distanceFromBottom < 150) {
+        setReadChapters((prev) => {
+          if (prev.has(activeChapterIdx)) return prev;
+          const next = new Set(prev);
+          next.add(activeChapterIdx);
+          return next;
+        });
       }
     },
-    [activeChapterIdx, useInfinite, chapterRefs.length, isFreeRead, isReadAhead]
+    [activeChapterIdx, isFreeRead, isReadAhead]
   );
 
-  // ── Track chapter layout positions ──────────────────────
-
-  const handleChapterLayout = useCallback(
-    (idx: number, e: LayoutChangeEvent) => {
-      chapterOffsets.current[idx] = e.nativeEvent.layout.y;
-      layoutCount.current++;
+  // FlashList: visible-chapter detection + mark-as-read
+  const viewableHandlerRef = useRef<(info: { viewableItems: ViewToken[] }) => void>(() => {});
+  viewableHandlerRef.current = ({ viewableItems }) => {
+    if (viewableItems.length === 0) return;
+    const indices = viewableItems
+      .map((v) => v.index)
+      .filter((i): i is number => i != null);
+    if (indices.length === 0) return;
+    const firstIdx = Math.min(...indices);
+    const lastIdx = Math.max(...indices);
+    if (firstIdx !== activeChapterIdx) setActiveChapterIdx(firstIdx);
+    if (lastIdx > maxSeenIdxRef.current) maxSeenIdxRef.current = lastIdx;
+    if (!isFreeRead || isReadAhead) {
+      setReadChapters((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        // Mark all chapters before the highest-seen index as read (scrolled past)
+        for (let i = 0; i < maxSeenIdxRef.current; i++) {
+          if (!next.has(i)) { next.add(i); changed = true; }
+        }
+        return changed ? next : prev;
+      });
+    }
+  };
+  const stableViewableHandler = useCallback(
+    (info: { viewableItems: ViewToken[]; changed: ViewToken[] }) => {
+      viewableHandlerRef.current(info);
     },
     []
+  );
+
+  // FlashList: bottom-reach detection (marks final chapter as read)
+  const handleListScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, layoutMeasurement, contentSize } = e.nativeEvent;
+      const distanceFromBottom =
+        contentSize.height - layoutMeasurement.height - contentOffset.y;
+      if ((!isFreeRead || isReadAhead) && distanceFromBottom < 150) {
+        setReadChapters((prev) => {
+          const lastIdx = chapterRefs.length - 1;
+          if (prev.has(lastIdx)) return prev;
+          const next = new Set(prev);
+          next.add(lastIdx);
+          return next;
+        });
+      }
+    },
+    [chapterRefs.length, isFreeRead, isReadAhead]
   );
 
   // ── Switch chapter (tabs or infinite scroll) ────────────
@@ -423,10 +381,7 @@ export function ReadingScreen({ route, navigation }: Props) {
   const handleSelectChapter = useCallback(
     (idx: number) => {
       if (useInfinite) {
-        const offset = chapterOffsets.current[idx];
-        if (offset != null) {
-          scrollRef.current?.scrollTo({ y: offset, animated: true });
-        }
+        flashListRef.current?.scrollToIndex({ index: idx, animated: true, viewOffset: 60 });
       } else {
         setActiveChapterIdx(idx);
         setShowCommentary(false);
@@ -523,37 +478,67 @@ export function ReadingScreen({ route, navigation }: Props) {
     navigation.goBack();
   }, [allRead, dayNumber, navigation, recordCompletion]);
 
-  // ── Loading / error ─────────────────────────────────────
+  // ── FlashList data + renderItem ─────────────────────────
 
-  if (loading) {
-    return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color="#C4A97D" />
-        <Text style={styles.loadingText}>Loading scripture...</Text>
-      </View>
-    );
-  }
+  const listData = useMemo(() => chapterRefs.map((_, i) => i), [chapterRefs.length]);
 
-  if (error || (!useInfinite && !activeChapter) || (useInfinite && chapters.length === 0)) {
-    return (
-      <View style={styles.center}>
-        <Text style={styles.errorText}>{error ?? "No chapter found."}</Text>
-        <TouchableOpacity
-          style={styles.retryBtn}
-          onPress={retryScripture}
-          activeOpacity={0.8}
-        >
-          <Text style={styles.retryBtnText}>Retry</Text>
-        </TouchableOpacity>
+  const renderItem = useCallback(
+    ({ item: idx }: { item: number }) => {
+      const ref = chapterRefs[idx];
+      if (!ref) return null;
+      const ch = chapters[idx];
+      const prevRef = idx > 0 ? chapterRefs[idx - 1] : null;
+      const isNewBook = prevRef != null && prevRef.book !== ref.book;
+      return (
+        <View>
+          {isNewBook && (
+            <View style={styles.bookBoundary}>
+              <View style={styles.bookBoundaryLine} />
+              <Text style={styles.bookBoundaryText}>{ref.bookDisplay ?? ref.book}</Text>
+              <View style={styles.bookBoundaryLine} />
+            </View>
+          )}
+          {ch ? (
+            <VerseList
+              chapter={ch}
+              onExplainVerse={aiAvailable ? handleExplainVerse : undefined}
+            />
+          ) : (
+            <SkeletonChapter bookDisplay={ref.bookDisplay} chapter={ref.chapter} />
+          )}
+          {idx < chapterRefs.length - 1 && !isNewBook && (
+            <View style={styles.chapterDivider} />
+          )}
+        </View>
+      );
+    },
+    [chapterRefs, chapters, aiAvailable, handleExplainVerse]
+  );
+
+  const listFooter = useMemo(
+    () => (
+      <View>
+        {!isFreeRead && !allRead && (
+          <Text style={styles.scrollHint}>Scroll to finish all chapters</Text>
+        )}
+        <View style={{ height: showCommentary ? 300 : 100 }} />
       </View>
-    );
-  }
+    ),
+    [isFreeRead, allRead, showCommentary]
+  );
+
+  // ── Content state flags ─────────────────────────────────
+
+  const hasError = !loading && (error || (!useInfinite && !activeChapter) || (useInfinite && loadedCount === 0));
 
   // ── Plan mode nav label ─────────────────────────────────
 
-  const planNavLabel = !isFreeRead && activeChapter
-    ? `${activeChapter.bookDisplay} ${activeChapter.chapter}`
-    : "";
+  const planNavLabel = (() => {
+    if (isFreeRead) return "";
+    if (activeChapter) return `${activeChapter.bookDisplay} ${activeChapter.chapter}`;
+    const ref = chapterRefs[activeChapterIdx];
+    return ref ? `${ref.bookDisplay ?? ref.book} ${ref.chapter}` : "";
+  })();
   const planHasPrev = !isFreeRead && activeChapterIdx > 0;
   const planHasNext = !isFreeRead && activeChapterIdx < chapterRefs.length - 1;
 
@@ -592,70 +577,71 @@ export function ReadingScreen({ route, navigation }: Props) {
       )}
 
       {/* Scripture body */}
-      <ScrollView
-        ref={scrollRef}
-        style={styles.scrollArea}
-        onScroll={checkScrollCompletion}
-        onMomentumScrollEnd={checkScrollCompletion}
-        onScrollEndDrag={checkScrollCompletion}
-        scrollEventThrottle={100}
-        contentContainerStyle={styles.scrollContent}
-      >
-        {useInfinite ? (
-          chapters.map((ch, idx) => {
-            const prevCh = idx > 0 ? chapters[idx - 1] : null;
-            const isNewBook = prevCh != null && prevCh.book !== ch.book;
-            return (
-              <View
-                key={`${ch.book}-${ch.chapter}`}
-                onLayout={(e) => handleChapterLayout(idx, e)}
-              >
-                {isNewBook && (
-                  <View style={styles.bookBoundary}>
-                    <View style={styles.bookBoundaryLine} />
-                    <Text style={styles.bookBoundaryText}>{ch.bookDisplay}</Text>
-                    <View style={styles.bookBoundaryLine} />
-                  </View>
-                )}
-                <VerseList
-                  chapter={ch}
-                  onExplainVerse={aiAvailable ? handleExplainVerse : undefined}
-                />
-                {idx < chapters.length - 1 && !isNewBook && (
-                  <View style={styles.chapterDivider} />
-                )}
-              </View>
-            );
-          })
-        ) : (
-          activeChapter && (
-            <VerseList
-              chapter={activeChapter}
-              onExplainVerse={aiAvailable ? handleExplainVerse : undefined}
-            />
-          )
-        )}
-
-        {/* Scroll hint (plan mode only) */}
-        {!isFreeRead && !allRead && (
-          <Text style={styles.scrollHint}>
-            {useInfinite ? "Scroll to finish all chapters" : "Scroll to finish this chapter"}
-          </Text>
-        )}
-
-        {/* Study Notes */}
-        {aiAvailable && !useInfinite && (
+      {loading ? (
+        <View style={styles.contentLoading}>
+          <ActivityIndicator size="small" color="#C4A97D" />
+        </View>
+      ) : hasError ? (
+        <View style={styles.contentLoading}>
+          <Text style={styles.errorText}>{error ?? "No chapter found."}</Text>
           <TouchableOpacity
-            style={styles.studyNotesBtn}
-            onPress={handleStudyNotes}
+            style={styles.retryBtn}
+            onPress={retryScripture}
             activeOpacity={0.8}
           >
-            <Text style={styles.studyNotesBtnText}>Study Notes</Text>
+            <Text style={styles.retryBtnText}>Retry</Text>
           </TouchableOpacity>
-        )}
+        </View>
+      ) : (
+        useInfinite ? (
+          <FlashList
+            ref={flashListRef}
+            data={listData}
+            renderItem={renderItem}
+            keyExtractor={(idx) => `${chapterRefs[idx].book}-${chapterRefs[idx].chapter}`}
+            initialScrollIndex={centerIdx > 0 ? centerIdx : undefined}
+            onViewableItemsChanged={stableViewableHandler}
+            viewabilityConfig={VIEWABILITY_CONFIG}
+            onScroll={handleListScroll}
+            scrollEventThrottle={100}
+            ListFooterComponent={listFooter}
+            extraData={chapters}
+          />
+        ) : (
+          <ScrollView
+            ref={scrollRef}
+            style={styles.scrollArea}
+            onScroll={checkScrollCompletion}
+            onMomentumScrollEnd={checkScrollCompletion}
+            onScrollEndDrag={checkScrollCompletion}
+            scrollEventThrottle={100}
+            contentContainerStyle={styles.scrollContent}
+          >
+            {activeChapter && (
+              <VerseList
+                chapter={activeChapter}
+                onExplainVerse={aiAvailable ? handleExplainVerse : undefined}
+              />
+            )}
 
-        <View style={{ height: showCommentary ? 300 : 100 }} />
-      </ScrollView>
+            {!isFreeRead && !allRead && (
+              <Text style={styles.scrollHint}>Scroll to finish this chapter</Text>
+            )}
+
+            {aiAvailable && (
+              <TouchableOpacity
+                style={styles.studyNotesBtn}
+                onPress={handleStudyNotes}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.studyNotesBtnText}>Study Notes</Text>
+              </TouchableOpacity>
+            )}
+
+            <View style={{ height: showCommentary ? 300 : 100 }} />
+          </ScrollView>
+        )
+      )}
 
       {/* ── Bottom bar ── */}
 
@@ -790,14 +776,12 @@ export function ReadingScreen({ route, navigation }: Props) {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: "#121010" },
-  center: {
+  contentLoading: {
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "#121010",
     padding: 24,
   },
-  loadingText: { color: "#8B7D6B", fontSize: 16, marginTop: 12 },
   errorText: { color: "#CF6679", fontSize: 18, textAlign: "center" },
   retryBtn: {
     marginTop: 20,

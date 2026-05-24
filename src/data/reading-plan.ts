@@ -195,7 +195,7 @@ export function generatePlan(totalDays: number = 365, startChapterIndex: number 
   if (chapters.length === 0 || totalDays <= 0) return [];
 
   const totalWords = chapters.reduce((s, c) => s + c.wordCount, 0);
-  const MIN_CHAPTERS_PER_DAY = 2;
+  const MIN_CHAPTERS_PER_DAY = 1;
 
   // ── Pass 1: Distribute chapters by adaptive word-count target ──
   // Each day recalculates its target from the remaining words/days,
@@ -368,13 +368,25 @@ export function getDayEntry(dayNumber: number): DayEntry | null {
   return activePlan[dayNumber - 1];
 }
 
+// ── Configurable day reset hour ──────────────────────────
+// Default 3 = day rolls over at 3 AM. Before 3 AM counts as previous day.
+let resetHourOffset = 3;
+
+export function setResetHour(hour: number): void {
+  resetHourOffset = Math.max(0, Math.min(6, hour));
+}
+
+export function getResetHour(): number {
+  return resetHourOffset;
+}
+
 /**
  * Returns the current "reading day" date, adjusted so that the day
- * rolls over at 3 AM local time instead of midnight.
- * Before 3 AM, it still counts as the previous day.
+ * rolls over at the configured reset hour instead of midnight.
+ * Before the reset hour, it still counts as the previous day.
  */
 export function getReadingDate(now: Date = new Date()): Date {
-  const adjusted = new Date(now.getTime() - 3 * 60 * 60 * 1000);
+  const adjusted = new Date(now.getTime() - resetHourOffset * 60 * 60 * 1000);
   adjusted.setHours(0, 0, 0, 0);
   return adjusted;
 }

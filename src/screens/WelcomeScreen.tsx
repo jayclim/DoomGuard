@@ -19,8 +19,10 @@ import DateTimePicker from "@react-native-community/datetimepicker";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { RootStackParamList } from "../navigation/AppNavigator";
 import type { ReadingMode, PlanConfig, DailyReadingType } from "../domain/models";
-import { getReadingService } from "../services/factory";
+import { getReadingService, getCommentaryService, getScriptureProvider } from "../services/factory";
 import { LocalReadingRepository } from "../services/local/LocalReadingRepository";
+import { STORAGE_KEYS, type AIProviderType } from "../storage/keys";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useReadingMode } from "../hooks/useReadingMode";
 import {
   BOOKS,
@@ -29,13 +31,14 @@ import {
   getChaptersFromIndex,
 } from "../data/reading-plan";
 import { useAppBlocker } from "../hooks/useAppBlocker";
+import { useAIEnabled } from "../hooks/useAIEnabled";
 import type { InstalledApp } from "../../modules/usage-monitor/src";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Welcome">;
 
 // ── Step definitions ──────────────────────────────────────
 
-type Step = "intro" | "mode" | "on-track" | "catching-up" | "just-read" | "app-blocker" | "permissions";
+type Step = "intro" | "mode" | "on-track" | "catching-up" | "just-read" | "app-blocker" | "bible-version" | "ai-setup" | "permissions";
 
 const DURATION_OPTIONS = [
   { label: "6 Months", days: 182, desc: "~6 chapters/day" },
@@ -77,6 +80,25 @@ const APP_GROUPS: { label: string; packages: string[] }[] = [
   },
 ];
 
+const AI_PROVIDERS: { key: AIProviderType; label: string; placeholder: string }[] = [
+  { key: "anthropic", label: "Anthropic", placeholder: "sk-ant-..." },
+  { key: "openai", label: "OpenAI", placeholder: "sk-..." },
+  { key: "gemini", label: "Gemini", placeholder: "AIza..." },
+];
+
+const AI_KEY_STORAGE: Record<AIProviderType, string> = {
+  anthropic: STORAGE_KEYS.ANTHROPIC_API_KEY,
+  openai: STORAGE_KEYS.AI_OPENAI_KEY,
+  gemini: STORAGE_KEYS.AI_GEMINI_KEY,
+};
+
+// Add more versions here as needed — they'll appear in onboarding automatically
+const BIBLE_VERSIONS: { key: string; label: string; desc: string }[] = [
+  { key: "NIV", label: "NIV", desc: "New International Version" },
+  { key: "ESV", label: "ESV", desc: "English Standard Version" },
+  { key: "NKJV", label: "NKJV", desc: "New King James Version" },
+];
+
 // ── Component ─────────────────────────────────────────────
 
 export function WelcomeScreen({ navigation, route }: Props) {
@@ -109,6 +131,15 @@ export function WelcomeScreen({ navigation, route }: Props) {
   const [hasntReadAny, setHasntReadAny] = useState(false);
   // Daily Reading config
   const [dailyType, setDailyType] = useState<DailyReadingType>("chapter");
+
+  // Bible version
+  const [bibleVersion, setBibleVersion] = useState("NIV");
+
+  // AI enabled state
+  const { setAIEnabled } = useAIEnabled();
+  const [aiChoice, setAiChoice] = useState(false);
+  const [aiProvider, setAiProvider] = useState<AIProviderType>("anthropic");
+  const [aiKey, setAiKey] = useState("");
 
   // App blocker state
   const appBlocker = useAppBlocker();
@@ -186,18 +217,14 @@ export function WelcomeScreen({ navigation, route }: Props) {
 
   // ── Begin plan ──────────────────────────────────────────
 
-  /** Navigate to the app-blocker step (Android) or begin directly */
+  /** Navigate to the bible-version step, or skip ahead if switching mode */
   const proceedToBlockerOrBegin = useCallback(() => {
-    if (appBlocker.available && !switchMode) {
-      // Load installed apps and go to blocker step
-      const apps = appBlocker.getInstalledApps();
-      setAllApps(apps);
-      setAppDropdownOpen(false);
-      setStep("app-blocker");
-    } else {
+    if (switchMode) {
       handleBegin();
+    } else {
+      setStep("bible-version");
     }
-  }, [appBlocker, switchMode]);
+  }, [switchMode]);
 
   const handleBegin = useCallback(async () => {
     if (starting) return;
@@ -907,14 +934,199 @@ export function WelcomeScreen({ navigation, route }: Props) {
           </Text>
           <TouchableOpacity
             style={styles.primaryBtn}
-            onPress={() => setStep("permissions")}
+            onPress={() => setStep("ai-setup")}
             activeOpacity={0.8}
           >
             <Text style={styles.primaryBtnText}>Next</Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={styles.backBtn}
-            onPress={() => setStep(selectedMode)}
+            onPress={() => setStep("bible-version")}
+            activeOpacity={0.7}
+          >
+            <Text style={styles.backBtnText}>Back</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  };
+
+  const renderBibleVersion = () => (
+    <View style={styles.stepContainer}>
+      <ScrollView style={styles.scrollContent} contentContainerStyle={styles.scrollInner}>
+        <Text style={styles.heading}>Bible Version</Text>
+        <Text style={styles.subtitle}>
+          Choose your preferred translation for daily reading.
+        </Text>
+
+        {BIBLE_VERSIONS.map((v) => {
+          const isActive = v.key === bibleVersion;
+          return (
+            <TouchableOpacity
+              key={v.key}
+              style={[styles.modeCard, isActive && styles.modeCardActive]}
+              onPress={() => setBibleVersion(v.key)}
+              activeOpacity={0.7}
+            >
+              <View style={[styles.radio, isActive && styles.radioActive]}>
+                {isActive && <View style={styles.radioDot} />}
+              </View>
+              <View style={styles.modeTextCol}>
+                <Text style={[styles.modeTitle, isActive && styles.modeTitleActive]}>
+                  {v.label}
+                </Text>
+                <Text style={styles.modeDesc}>{v.desc}</Text>
+              </View>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+
+      <View style={styles.bottomSection}>
+        <TouchableOpacity
+          style={styles.primaryBtn}
+          onPress={async () => {
+            await AsyncStorage.setItem(STORAGE_KEYS.BIBLE_VERSION, bibleVersion);
+            getScriptureProvider().setVersion(bibleVersion);
+            if (appBlocker.available) {
+              const apps = appBlocker.getInstalledApps();
+              setAllApps(apps);
+              setAppDropdownOpen(false);
+              setStep("app-blocker");
+            } else {
+              setStep("ai-setup");
+            }
+          }}
+          activeOpacity={0.8}
+        >
+          <Text style={styles.primaryBtnText}>Next</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.backBtn}
+          onPress={() => setStep(selectedMode)}
+          activeOpacity={0.7}
+        >
+          <Text style={styles.backBtnText}>Back</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+
+  const renderAISetup = () => {
+    const selectedProvider = AI_PROVIDERS.find((p) => p.key === aiProvider)!;
+
+    const handleAIProceed = async () => {
+      await setAIEnabled(aiChoice);
+      if (aiChoice && aiKey.trim()) {
+        await AsyncStorage.setItem(AI_KEY_STORAGE[aiProvider], aiKey.trim());
+        await AsyncStorage.setItem(STORAGE_KEYS.AI_PROVIDER, aiProvider);
+        const svc = getCommentaryService();
+        svc.setProviderKey(aiProvider, aiKey.trim());
+      }
+      if (appBlocker.available) {
+        setStep("permissions");
+      } else {
+        handleBegin();
+      }
+    };
+
+    return (
+      <View style={styles.stepContainer}>
+        <ScrollView style={styles.scrollContent} contentContainerStyle={styles.scrollInner}>
+          <Text style={styles.heading}>AI Bible Companion</Text>
+          <Text style={styles.subtitle}>
+            Get an AI-powered study companion that can discuss scripture, explain passages, and help you explore the Bible deeper.
+          </Text>
+
+          <TouchableOpacity
+            style={[styles.modeCard, aiChoice && styles.modeCardActive]}
+            onPress={() => setAiChoice(true)}
+            activeOpacity={0.7}
+          >
+            <View style={[styles.radio, aiChoice && styles.radioActive]}>
+              {aiChoice && <View style={styles.radioDot} />}
+            </View>
+            <View style={styles.modeTextCol}>
+              <Text style={[styles.modeTitle, aiChoice && styles.modeTitleActive]}>
+                Enable AI Features
+              </Text>
+              <Text style={styles.modeDesc}>
+                Chat with an AI about the Bible, get study notes, and verse explanations.
+              </Text>
+            </View>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.modeCard, !aiChoice && styles.modeCardActive]}
+            onPress={() => setAiChoice(false)}
+            activeOpacity={0.7}
+          >
+            <View style={[styles.radio, !aiChoice && styles.radioActive]}>
+              {!aiChoice && <View style={styles.radioDot} />}
+            </View>
+            <View style={styles.modeTextCol}>
+              <Text style={[styles.modeTitle, !aiChoice && styles.modeTitleActive]}>
+                No thanks
+              </Text>
+              <Text style={styles.modeDesc}>
+                You can always enable this later in Settings.
+              </Text>
+            </View>
+          </TouchableOpacity>
+
+          {aiChoice && (
+            <View style={styles.aiSetupSection}>
+              <Text style={styles.aiSetupLabel}>Choose Provider</Text>
+              <View style={styles.providerRow}>
+                {AI_PROVIDERS.map((p) => {
+                  const isActive = p.key === aiProvider;
+                  return (
+                    <TouchableOpacity
+                      key={p.key}
+                      style={[styles.providerPill, isActive && styles.providerPillActive]}
+                      onPress={() => { setAiProvider(p.key); setAiKey(""); }}
+                      activeOpacity={0.7}
+                    >
+                      <Text style={[styles.providerPillText, isActive && styles.providerPillTextActive]}>
+                        {p.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.aiSetupLabel}>API Key</Text>
+              <TextInput
+                style={styles.aiKeyInput}
+                placeholder={selectedProvider.placeholder}
+                placeholderTextColor="#4A3F34"
+                value={aiKey}
+                onChangeText={setAiKey}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+              />
+              <Text style={styles.setupLaterText}>
+                You can also set this up later in Settings.
+              </Text>
+            </View>
+          )}
+        </ScrollView>
+
+        <View style={styles.bottomSection}>
+          <TouchableOpacity
+            style={styles.primaryBtn}
+            onPress={handleAIProceed}
+            activeOpacity={0.8}
+            disabled={starting}
+          >
+            <Text style={styles.primaryBtnText}>
+              {appBlocker.available ? "Next" : starting ? "Starting…" : "Start Reading"}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.backBtn}
+            onPress={() => setStep(appBlocker.available ? "app-blocker" : "bible-version")}
             activeOpacity={0.7}
           >
             <Text style={styles.backBtnText}>Back</Text>
@@ -999,7 +1211,7 @@ export function WelcomeScreen({ navigation, route }: Props) {
           </TouchableOpacity>
           <TouchableOpacity
             style={styles.backBtn}
-            onPress={() => setStep("app-blocker")}
+            onPress={() => setStep("ai-setup")}
             activeOpacity={0.7}
           >
             <Text style={styles.backBtnText}>Back</Text>
@@ -1024,6 +1236,10 @@ export function WelcomeScreen({ navigation, route }: Props) {
       return renderDailyReading();
     case "app-blocker":
       return renderAppBlocker();
+    case "bible-version":
+      return renderBibleVersion();
+    case "ai-setup":
+      return renderAISetup();
     case "permissions":
       return renderPermissions();
   }
@@ -1176,6 +1392,58 @@ const styles = StyleSheet.create({
     height: 12,
     borderRadius: 6,
     backgroundColor: "#C4A97D",
+  },
+
+  // AI setup
+  aiSetupSection: {
+    marginTop: 8,
+  },
+  aiSetupLabel: {
+    fontSize: 14,
+    color: "#8B7D6B",
+    fontWeight: "500",
+    marginBottom: 8,
+  },
+  providerRow: {
+    flexDirection: "row",
+    gap: 8,
+    marginBottom: 16,
+  },
+  providerPill: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: "center",
+    backgroundColor: "#151210",
+    borderWidth: 1,
+    borderColor: "#2D2620",
+  },
+  providerPillActive: {
+    borderColor: "#C4A97D",
+    backgroundColor: "#2D2620",
+  },
+  providerPillText: {
+    color: "#8B7D6B",
+    fontSize: 14,
+    fontWeight: "500",
+  },
+  providerPillTextActive: {
+    color: "#C4A97D",
+    fontWeight: "600",
+  },
+  aiKeyInput: {
+    backgroundColor: "#151210",
+    borderWidth: 1,
+    borderColor: "#2D2620",
+    borderRadius: 10,
+    padding: 14,
+    color: "#E8E0D4",
+    fontSize: 16,
+  },
+  setupLaterText: {
+    fontSize: 13,
+    color: "#8B7D6B",
+    marginTop: 10,
   },
 
   // Option rows (duration picker)

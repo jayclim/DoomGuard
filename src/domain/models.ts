@@ -62,6 +62,28 @@ export interface Commentary {
   crossReferences: string[];
 }
 
+// ── AI Chat ──────────────────────────────────────────────
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  timestamp: number;
+  /** Reading context at the time the message was sent (user messages only). */
+  context?: ChatContext;
+}
+
+export interface ChatContext {
+  /** Lowercase book key (e.g. "genesis"). */
+  book?: string;
+  /** Display name (e.g. "Genesis"). */
+  bookDisplay?: string;
+  /** 1-indexed chapter number. */
+  chapter?: number;
+  /** Formatted verse text for the system prompt. */
+  verseText?: string;
+}
+
 // ── Service Plumbing ──────────────────────────────────────
 
 export interface ServiceCredentials {
@@ -94,4 +116,10 @@ export interface PlanConfig {
    * (today → end date). The catch-up plan has this many entries.
    */
   catchUpDays?: number;
+  /** ISO date string of when catch-up was first started (never changes). */
+  originalStartDate?: string;
+  /** Original catchUpDays from onboarding (never changes). */
+  originalCatchUpDays?: number;
+  /** Extra chapters read ahead, applied to startChapterIndex on next day transition. */
+  pendingReadAhead?: number;
 }

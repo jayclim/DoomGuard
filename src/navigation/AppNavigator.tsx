@@ -16,7 +16,7 @@
 // (Home, DoomGuard, Messages, Profile).
 // ---------------------------------------------------------
 
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useRef, createContext, useContext } from "react";
 import { AppState, Image, Platform, StyleSheet, Text, TouchableOpacity, View, useColorScheme } from "react-native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
@@ -31,6 +31,8 @@ import { InstagramTabScreen } from "../screens/InstagramTabScreen";
 import { ReadingScreen } from "../screens/ReadingScreen";
 import { PlanViewerScreen } from "../screens/PlanViewerScreen";
 import { SettingsScreen } from "../screens/SettingsScreen";
+import { ChatOverlay } from "../components/ChatOverlay";
+import { ChatButton } from "../components/ChatButton";
 import { getReadingService } from "../services/factory";
 import {
   getIgBridgeState,
@@ -39,7 +41,29 @@ import {
 } from "./igNavBridge";
 import { useAppBlocker } from "../hooks/useAppBlocker";
 
-import type { ReadingMode } from "../domain/models";
+import type { ReadingMode, ChatContext } from "../domain/models";
+
+// ── Chat overlay context ────────────────────────────────
+
+interface ChatOverlayCtx {
+  openChat: (context?: ChatContext | null) => void;
+  closeChat: () => void;
+}
+
+const ChatOverlayContext = createContext<ChatOverlayCtx>({
+  openChat: () => {},
+  closeChat: () => {},
+});
+
+export function useChatOverlay() {
+  return useContext(ChatOverlayContext);
+}
+
+/** Header-right chat button wired to the overlay context. */
+function HeaderChatButton() {
+  const { openChat } = useChatOverlay();
+  return <ChatButton onPress={() => openChat()} />;
+}
 
 export type RootStackParamList = {
   Welcome: { switchMode?: ReadingMode } | undefined;
@@ -52,6 +76,7 @@ export type RootStackParamList = {
     chapter?: number;
     readAhead?: boolean;
     initialChapterIdx?: number;
+    fromCitation?: boolean;
   };
   PlanViewer: undefined;
 };
@@ -459,7 +484,7 @@ function DoomGuardTabs() {
       <Tab.Screen
         name="Bible"
         component={BibleBrowserScreen as any}
-        options={{ headerShown: true, headerTitle: "Bible" }}
+        options={{ headerShown: true, headerTitle: "Bible", headerRight: () => <HeaderChatButton /> }}
       />
       <Tab.Screen
         name="Instagram"
@@ -469,7 +494,7 @@ function DoomGuardTabs() {
       <Tab.Screen
         name="Settings"
         component={SettingsScreen as any}
-        options={{ headerShown: true, headerTitle: "Settings" }}
+        options={{ headerShown: true, headerTitle: "Settings", headerRight: () => <HeaderChatButton /> }}
       />
     </Tab.Navigator>
   );
@@ -482,41 +507,59 @@ interface AppNavigatorProps {
 }
 
 export function AppNavigator({ initialRoute }: AppNavigatorProps) {
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatContext, setChatContext] = useState<ChatContext | null>(null);
+
+  const openChat = useCallback((ctx?: ChatContext | null) => {
+    setChatContext(ctx ?? null);
+    setChatOpen(true);
+  }, []);
+
+  const closeChat = useCallback(() => {
+    setChatOpen(false);
+  }, []);
+
   return (
-    <Stack.Navigator
-      initialRouteName={initialRoute}
-      screenOptions={{
-        headerShown: false,
-        contentStyle: { backgroundColor: "#121010" },
-        animation: "slide_from_right",
-      }}
-    >
-      <Stack.Screen name="Welcome" component={WelcomeScreen} />
-      <Stack.Screen name="Home" component={HomeScreen} />
-      <Stack.Screen name="DoomGuard" component={DoomGuardTabs} />
-      <Stack.Screen
-        name="Reading"
-        component={ReadingScreen}
-        options={{
-          headerShown: true,
-          headerStyle: { backgroundColor: "#151210" },
-          headerTintColor: "#C4A97D",
-          headerTitleStyle: { color: "#E8E0D4", fontWeight: "700" as const, fontSize: 18 },
-          headerTitle: "Reading",
-        }}
-      />
-      <Stack.Screen
-        name="PlanViewer"
-        component={PlanViewerScreen}
-        options={{
-          headerShown: true,
-          headerStyle: { backgroundColor: "#151210" },
-          headerTintColor: "#C4A97D",
-          headerTitleStyle: { color: "#E8E0D4", fontWeight: "700" as const, fontSize: 18 },
-          headerTitle: "Reading Plan",
-        }}
-      />
-    </Stack.Navigator>
+    <ChatOverlayContext.Provider value={{ openChat, closeChat }}>
+      <View style={{ flex: 1 }}>
+        <Stack.Navigator
+          initialRouteName={initialRoute}
+          screenOptions={{
+            headerShown: false,
+            contentStyle: { backgroundColor: "#121010" },
+            animation: "slide_from_right",
+          }}
+        >
+          <Stack.Screen name="Welcome" component={WelcomeScreen} />
+          <Stack.Screen name="Home" component={HomeScreen} />
+          <Stack.Screen name="DoomGuard" component={DoomGuardTabs} />
+          <Stack.Screen
+            name="Reading"
+            component={ReadingScreen}
+            options={{
+              headerShown: true,
+              headerStyle: { backgroundColor: "#151210" },
+              headerTintColor: "#C4A97D",
+              headerTitleStyle: { color: "#E8E0D4", fontWeight: "700" as const, fontSize: 18 },
+              headerTitle: "Reading",
+              headerRight: () => <HeaderChatButton />,
+            }}
+          />
+          <Stack.Screen
+            name="PlanViewer"
+            component={PlanViewerScreen}
+            options={{
+              headerShown: true,
+              headerStyle: { backgroundColor: "#151210" },
+              headerTintColor: "#C4A97D",
+              headerTitleStyle: { color: "#E8E0D4", fontWeight: "700" as const, fontSize: 18 },
+              headerTitle: "Reading Plan",
+            }}
+          />
+        </Stack.Navigator>
+        <ChatOverlay visible={chatOpen} context={chatContext} onClose={closeChat} />
+      </View>
+    </ChatOverlayContext.Provider>
   );
 }
 

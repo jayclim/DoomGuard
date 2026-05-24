@@ -395,6 +395,9 @@ class AppMonitorService : Service() {
 
   private fun todayIso(): String {
     val cal = java.util.Calendar.getInstance()
+    val prefs = getSharedPreferences(UsageMonitorModule.PREFS_NAME, Context.MODE_PRIVATE)
+    val resetHour = prefs.getInt(UsageMonitorModule.KEY_RESET_HOUR, UsageMonitorModule.DEFAULT_RESET_HOUR)
+    cal.add(java.util.Calendar.HOUR_OF_DAY, -resetHour)
     return String.format(
       "%04d-%02d-%02d",
       cal.get(java.util.Calendar.YEAR),

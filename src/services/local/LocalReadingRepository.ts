@@ -20,10 +20,14 @@ import type {
 import {
   generatePlan,
   calculatePlanDay,
+  getReadingDate,
   setActivePlan,
   getActivePlan,
   setOriginalPlan,
+  getOriginalPlan,
   computeOriginalProgress,
+  findChapterIndex as findChapterIdx,
+  BOOKS,
 } from "../../data/reading-plan";
 import { STORAGE_KEYS } from "../../storage/keys";
 
@@ -65,7 +69,12 @@ export class LocalReadingRepository implements IBibleReadingService {
 
   // ── The Gate ────────────────────────────────────────────
 
+  invalidateCache(): void {
+    this.loaded = false;
+  }
+
   async isReadingCompleteToday(forceRefresh?: boolean): Promise<boolean> {
+    if (forceRefresh) this.loaded = false;
     await this.ensureLoaded();
     const todayDayNum = this.getCatchUpDayNumber();
     return this.completedDays.has(todayDayNum);
@@ -119,6 +128,11 @@ export class LocalReadingRepository implements IBibleReadingService {
     if (!this.planConfig.originalTotalDays) {
       this.planConfig.originalTotalDays = this.planConfig.totalDays;
     }
+    // Preserve original catch-up parameters for deadline calculation & display
+    if (this.planConfig.mode === "catching-up" && this.planConfig.catchUpDays) {
+      this.planConfig.originalStartDate = this.startDate.toISOString();
+      this.planConfig.originalCatchUpDays = this.planConfig.catchUpDays;
+    }
     this.completedDays.clear();
 
     this.generatePlans();
@@ -158,7 +172,7 @@ export class LocalReadingRepository implements IBibleReadingService {
 
   /** Record extra chapters read ahead (catch-up mode). */
   async recordExtraReading(count: number = 1): Promise<void> {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getReadingDate(new Date()).getTime().toString();
     let existing = { date: today, count: 0 };
     try {
       const raw = await AsyncStorage.getItem(KEYS.EXTRA_READING);
@@ -171,7 +185,7 @@ export class LocalReadingRepository implements IBibleReadingService {
     await AsyncStorage.setItem(KEYS.EXTRA_READING, JSON.stringify(existing));
 
     if (this.planConfig.mode === "catching-up") {
-      this.planConfig.startChapterIndex += count;
+      this.planConfig.pendingReadAhead = (this.planConfig.pendingReadAhead ?? 0) + count;
       await AsyncStorage.setItem(KEYS.PLAN_CONFIG, JSON.stringify(this.planConfig));
     }
   }
@@ -182,7 +196,7 @@ export class LocalReadingRepository implements IBibleReadingService {
       const raw = await AsyncStorage.getItem(KEYS.EXTRA_READING);
       if (!raw) return 0;
       const data = JSON.parse(raw);
-      const today = new Date().toISOString().slice(0, 10);
+      const today = getReadingDate(new Date()).getTime().toString();
       return data.date === today ? data.count : 0;
     } catch {
       return 0;
@@ -290,7 +304,7 @@ export class LocalReadingRepository implements IBibleReadingService {
    */
   private computeTotalChaptersRead(): number {
     const plan = getActivePlan();
-    let total = this.planConfig.startChapterIndex;
+    let total = this.planConfig.startChapterIndex + (this.planConfig.pendingReadAhead ?? 0);
     // Count chapters from all completed catch-up days
     for (const dayNum of this.completedDays) {
       const entry = plan[dayNum - 1];
@@ -333,6 +347,159 @@ export class LocalReadingRepository implements IBibleReadingService {
     }
   }
 
+  /**
+   * Day-transition handler for catch-up mode. Called once per new day in
+   * ensureLoaded when pendingReadAhead > 0.
+   *
+   * 1. Expands yesterday's plan entry to include the extra chapters that
+   *    were read ahead (so the plan viewer shows them under that day).
+   * 2. Regenerates today onward with fewer remaining chapters.
+   * 3. Checks if the user has caught up to the original plan — if so,
+   *    switches to on-track mode.
+   *
+   * Does NOT touch startDate or completedDays.
+   */
+  private async foldReadAheadAndRegenerate(): Promise<void> {
+    if (this.planConfig.mode !== "catching-up") return;
+    if (!this.planConfig.catchUpDays) return;
+
+    const pending = this.planConfig.pendingReadAhead ?? 0;
+    if (pending === 0) return;
+
+    const existingPlan = getActivePlan();
+    if (existingPlan.length === 0) return;
+
+    const currentDay = this.getCatchUpDayNumber();
+    const displayTotal = this.planConfig.originalTotalDays ?? this.planConfig.totalDays;
+    const yesterdayIdx = currentDay - 2; // 0-indexed; day before today
+
+    // --- 1. Fold extra chapters into yesterday's entry ---
+    if (yesterdayIdx >= 0 && yesterdayIdx < existingPlan.length) {
+      const yesterdayEntry = existingPlan[yesterdayIdx];
+      const lastChapter = yesterdayEntry.chapters[yesterdayEntry.chapters.length - 1];
+      const lastGlobalIdx = findChapterIdx(lastChapter.book, lastChapter.chapter);
+
+      if (lastGlobalIdx >= 0) {
+        // Build chapter refs for the extra chapters read
+        const allChapters = Array.from({ length: pending }, (_, i) => {
+          const globalIdx = lastGlobalIdx + 1 + i;
+          return globalIdx;
+        });
+        const extraRefs = allChapters
+          .map((gi) => {
+            let accum = 0;
+            for (const book of BOOKS) {
+              if (accum + book.chapters > gi) {
+                const ch = gi - accum + 1;
+                return { book: book.key, bookDisplay: book.name, chapter: ch };
+              }
+              accum += book.chapters;
+            }
+            return null;
+          })
+          .filter((r): r is { book: string; bookDisplay: string; chapter: number } => r !== null);
+
+        if (extraRefs.length > 0) {
+          const expandedChapters = [...yesterdayEntry.chapters, ...extraRefs];
+          existingPlan[yesterdayIdx] = {
+            ...yesterdayEntry,
+            chapters: expandedChapters,
+            label: this.buildDayLabel(yesterdayEntry.day, expandedChapters),
+          };
+        }
+      }
+    }
+
+    // --- 2. Fold pending into startChapterIndex, clear pending ---
+    this.planConfig.startChapterIndex += pending;
+    this.planConfig.pendingReadAhead = 0;
+
+    // --- 3. Check if caught up → switch to on-track ---
+    const origTotalDays = this.planConfig.originalTotalDays ?? this.planConfig.totalDays;
+    const origStart = this.planConfig.originalStartDate
+      ? new Date(this.planConfig.originalStartDate)
+      : this.startDate!;
+    const origCatchUpDays = this.planConfig.originalCatchUpDays
+      ?? this.planConfig.catchUpDays!;
+    const daysSinceCatchUpStart = calculatePlanDay(origStart, new Date(), origCatchUpDays);
+    const currentOrigDay = Math.min(
+      origTotalDays,
+      (origTotalDays - origCatchUpDays) + daysSinceCatchUpStart,
+    );
+    const origPlan = getOriginalPlan();
+    let expectedChapters = 0;
+    for (let d = 0; d < currentOrigDay && d < origPlan.length; d++) {
+      expectedChapters += origPlan[d].chapters.length;
+    }
+
+    if (this.planConfig.startChapterIndex >= expectedChapters) {
+      // User has caught up — switch to on-track mode
+      this.planConfig.mode = "on-track";
+      this.planConfig.totalDays = origTotalDays;
+      this.planConfig.catchUpDays = undefined;
+      const chaptersRead = this.planConfig.startChapterIndex;
+      this.planConfig.startChapterIndex = 0;
+      // Mark original plan days as complete
+      let accum = 0;
+      for (const day of origPlan) {
+        accum += day.chapters.length;
+        if (accum <= chaptersRead) {
+          this.completedDays.add(day.day);
+        } else {
+          break;
+        }
+      }
+      this.startDate = origStart;
+      this.generatePlans();
+      await AsyncStorage.setItem(KEYS.START_DATE, this.startDate.toISOString());
+      await AsyncStorage.setItem(KEYS.PLAN_CONFIG, JSON.stringify(this.planConfig));
+      await this.persistCompletedDays();
+      return;
+    }
+
+    // --- 4. Regenerate from today onward, keeping past days intact ---
+    const keptDays = existingPlan.slice(0, currentDay - 1); // days before today
+    let chaptersInKeptDays = 0;
+    for (const d of keptDays) chaptersInKeptDays += d.chapters.length;
+
+    const remainingDays = this.planConfig.catchUpDays - (currentDay - 1);
+    let suffix: DayEntry[] = [];
+    if (remainingDays > 0) {
+      const suffixStart = this.planConfig.startChapterIndex + chaptersInKeptDays;
+      const rawSuffix = generatePlan(remainingDays, suffixStart);
+      suffix = rawSuffix.map((entry, i) => ({
+        ...entry,
+        day: currentDay + i,
+        label: this.buildDayLabel(currentDay + i, entry.chapters),
+      }));
+    }
+
+    const newActive = [...keptDays, ...suffix];
+    setActivePlan(newActive, displayTotal);
+    await AsyncStorage.setItem(KEYS.PLAN_CONFIG, JSON.stringify(this.planConfig));
+  }
+
+  /** Build a compact label for a day entry. */
+  private buildDayLabel(day: number, refs: { book?: string; bookDisplay: string; chapter: number }[]): string {
+    if (refs.length === 0) return `Day ${day}`;
+    const groups: { book: string; start: number; end: number }[] = [];
+    let current = { book: refs[0].bookDisplay, start: refs[0].chapter, end: refs[0].chapter };
+    for (let i = 1; i < refs.length; i++) {
+      const r = refs[i];
+      if (r.bookDisplay === current.book && r.chapter === current.end + 1) {
+        current.end = r.chapter;
+      } else {
+        groups.push({ ...current });
+        current = { book: r.bookDisplay, start: r.chapter, end: r.chapter };
+      }
+    }
+    groups.push(current);
+    const parts = groups.map((g) =>
+      g.start === g.end ? `${g.book} ${g.start}` : `${g.book} ${g.start}–${g.end}`
+    );
+    return `Day ${day}: ${parts.join(", ")}`;
+  }
+
   private async ensureLoaded(): Promise<void> {
     if (this.loaded) return;
 
@@ -368,6 +535,16 @@ export class LocalReadingRepository implements IBibleReadingService {
       }
     } catch {
       this.startDate = null;
+    }
+
+    // Day-transition: if there's pending read-ahead from a previous day,
+    // fold it into the old day's entry and regenerate from today onward.
+    if (
+      this.planConfig.mode === "catching-up" &&
+      this.startDate &&
+      (this.planConfig.pendingReadAhead ?? 0) > 0
+    ) {
+      await this.foldReadAheadAndRegenerate();
     }
 
     this.loaded = true;

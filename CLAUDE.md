@@ -154,10 +154,11 @@ communicate with the WebView via `igNavBridge.ts`. No double-navbar.
 All paths are relative to the project root.
 
 ### Domain layer
-- `src/domain/models.ts` — ChapterRef, DayEntry, ReadingPlan, Verse, Chapter, Commentary, ReadingMode, PlanConfig, DailyReadingType
+- `src/domain/models.ts` — ChapterRef, DayEntry, ReadingPlan, Verse, Chapter, Commentary, ChatMessage, ChatContext, ReadingMode, PlanConfig, DailyReadingType
 - `src/domain/IBibleReadingService.ts` — the gate interface
 - `src/domain/IScriptureProvider.ts` — fetch Bible text
 - `src/domain/ICommentaryService.ts` — AI commentary
+- `src/domain/IChatService.ts` — conversational AI chat (streaming + non-streaming)
 
 ### Data
 - `src/data/reading-plan.ts` — dynamic plan generator with verse-count balancing, dual-plan support (active + original), exports `generatePlan()`, `getActivePlan()`, `getOriginalPlan()`, `computeOriginalProgress()`, `findOriginalPlanDay()`, `calculatePlanDay()`, `BOOKS`, `TOTAL_CHAPTERS`, `findChapterIndex()`, `getChaptersFromIndex()`
@@ -165,30 +166,35 @@ All paths are relative to the project root.
 - `src/data/red-letter.ts` — red-letter verse data for Jesus's words
 
 ### Storage
-- `src/storage/keys.ts` — all AsyncStorage keys (including `PLAN_CONFIG`, `EXTRA_READING`) + `AIProviderType`
+- `src/storage/keys.ts` — all AsyncStorage keys (including `PLAN_CONFIG`, `EXTRA_READING`, `CHAT_MESSAGES`, `AI_ENABLED`) + `AIProviderType`
+- `src/storage/preload.ts` — synchronous-access cache for hot AsyncStorage keys, preloaded once at boot
 
 ### Services
-- `src/services/factory.ts` — singleton factory for all services (default NIV)
+- `src/services/factory.ts` — singleton factory for all services (default NIV); also constructs chat service
 - `src/services/local/LocalReadingRepository.ts` — AsyncStorage completion tracking, dual-plan management (active + original), read-ahead via `recordExtraReading()`
 - `src/services/local/StreakTracker.ts` — consecutive-day streak tracking
-- `src/services/scripture/BibleAPIClient.ts` — dual-source fetcher (wldeh CDN + bolls.life API), cache v6, in-memory cache
+- `src/services/scripture/BibleAPIClient.ts` — dual-source fetcher (wldeh CDN + bolls.life API), cache v7, in-memory cache, exports `_clearMemoryCacheForTests` test seam
 - `src/services/scripture/ScripturePrefetcher.ts` — background prefetcher: downloads all NIV/ESV/NKJV chapters, resumable, progress tracking
 - `src/services/commentary/AICommentaryService.ts` — multi-provider AI (Anthropic/OpenAI/Gemini)
 - `src/services/commentary/ClaudeCommentaryService.ts` — legacy (kept for reference)
+- `src/services/chat/AIChatService.ts` — multi-provider streaming Bible chat (SSE); reads keys/model/active provider from `AICommentaryService` so credentials live in one place
 
 ### Native Modules
 - `modules/usage-monitor/expo-module.config.json` — Expo Module config (Android only)
 - `modules/usage-monitor/src/index.ts` — TypeScript bindings for UsageMonitor native module
 - `modules/usage-monitor/android/build.gradle.kts` — Android build config
-- `modules/usage-monitor/android/src/main/AndroidManifest.xml` — permissions + foreground service declaration
-- `modules/usage-monitor/android/src/main/java/expo/modules/usagemonitor/UsageMonitorModule.kt` — Expo Module (JS bridge: permissions, start/stop, reading state sync)
-- `modules/usage-monitor/android/src/main/java/expo/modules/usagemonitor/AppMonitorService.kt` — foreground service: polls UsageStatsManager, launches DoomGuard when blocked app detected
+- `modules/usage-monitor/android/src/main/AndroidManifest.xml` — permissions + foreground service + boot receiver declarations
+- `modules/usage-monitor/android/src/main/java/expo/modules/usagemonitor/UsageMonitorModule.kt` — Expo Module (JS bridge: permissions, start/stop, reading state sync, blocked-packages management, installed-apps query, day-reset hour, pending nav target)
+- `modules/usage-monitor/android/src/main/java/expo/modules/usagemonitor/AppMonitorService.kt` — foreground service: polls UsageStatsManager via `UsageEvents`, draws full-screen `SYSTEM_ALERT_WINDOW` overlay with rotating scripture quote when a blocked app is detected, supports portrait/landscape layouts, persists `KEY_BLOCKER_ENABLED` flag for boot restart
+- `modules/usage-monitor/android/src/main/java/expo/modules/usagemonitor/BootCompletedReceiver.kt` — `BOOT_COMPLETED` broadcast receiver: restarts `AppMonitorService` after device reboot if the user previously enabled the blocker (`KEY_BLOCKER_ENABLED`)
 
 ### Hooks
 - `src/hooks/useAppBlocker.ts` — app blocker feature hook (module-level listener, permission check, service control)
 - `src/hooks/useBibleReading.ts` — gate hook: isComplete, plan, markComplete (syncs to native monitor)
 - `src/hooks/useScripture.ts` — fetches chapter text (stable deps via refsKey)
 - `src/hooks/useCommentary.ts` — fetches AI commentary
+- `src/hooks/useChat.ts` — chat state + persistence; throttled streaming UI updates via module-level listener
+- `src/hooks/useAIEnabled.ts` — global on/off toggle for all AI features (chat, commentary); module-level listener
 - `src/hooks/useStreak.ts` — streak data
 - `src/hooks/useFontSize.ts` — font size preference (module-level listener)
 - `src/hooks/useInfiniteScroll.ts` — infinite scroll toggle (default: enabled)
@@ -218,6 +224,12 @@ All paths are relative to the project root.
 - `src/components/CommentaryPanel.tsx` — slide-up AI notes drawer
 - `src/components/ChapterNav.tsx` — horizontal chapter tab bar
 - `src/components/ProgressBar.tsx` — reusable gold progress bar
+- `src/components/ChatButton.tsx` — top-right chat bubble; only renders when AI is enabled and an API key is configured
+- `src/components/ChatOverlay.tsx` — full-screen chat sheet: streaming responses, clickable `[[Book Chapter:Verse]]` citations that navigate to Reading, inline markdown rendering, context badges
+- `src/components/SkeletonChapter.tsx` — pulsing skeleton placeholder mimicking VerseList layout; shared animation value so all skeletons pulse in sync
+
+### Utils
+- `src/utils/citationParser.ts` — parses `[[Book Chapter:Verse]]` (and aliases like `Matt`, `Ps`, `1 Cor`) from chat responses; validates against `BOOKS` so only real refs become clickable
 
 ### WebView
 - `src/webview/instagram-inject.ts` — JS injection: hides IG nav, blocks Reels, dismisses "Use the app" banners, dark mode via colorScheme CSS property + meta tag
@@ -231,6 +243,15 @@ All paths are relative to the project root.
 ---
 
 ## 7. KEY IMPLEMENTATION DETAILS
+
+### AI Chat (AIChatService.ts + ChatOverlay.tsx + useChat.ts)
+- **Provider parity with commentary**: chat reads `getCommentaryService()` for the active provider, API key, and model. No duplicate key storage. `isAvailable()` returns the same value as the commentary service.
+- **Streaming**: all three providers (Anthropic, OpenAI, Gemini) use SSE via `fetch` + `ReadableStream` (`reactNative: { textStreaming: true }`). A shared `streamSSE` helper handles incremental line buffering and per-provider chunk parsers.
+- **Throttled UI updates**: `useChat` notifies subscribers at most every 80ms during streaming via `throttledNotify()` so React renders stay smooth.
+- **Persistence**: messages persist in AsyncStorage (`STORAGE_KEYS.CHAT_MESSAGES`). History is capped at the last `MAX_HISTORY = 20` messages when calling the API.
+- **Citations**: model is prompted to wrap verse references as `[[Book Chapter:Verse]]`. `citationParser.ts` validates each citation against `BOOKS` and renders matches as gold tap-to-navigate links into the Reading screen (free-read mode).
+- **Context awareness**: when the overlay is opened from a chapter, the current `bookDisplay`/`chapter`/`verseText` is appended to the system prompt and stamped on the user message as a small badge.
+- **Global gate**: `useAIEnabled` (`STORAGE_KEYS.AI_ENABLED`) hides all AI UI when off. The chat button additionally checks `getChatService().isAvailable()`.
 
 ### Bible API (BibleAPIClient.ts)
 - **Two sources**: wldeh CDN for public-domain translations (en-kjv, en-bsb, en-web, en-asv, en-bbe, en-ylt), bolls.life API for NIV/ESV/NKJV
@@ -314,12 +335,13 @@ All paths are relative to the project root.
   re-enforces hiding on every cycle (Instagram SPA can recreate nav elements).
 
 ### App Blocker (UsageMonitor module)
-- **Approach**: Foreground service polls `UsageStatsManager` every 2s to detect foreground app.
-- **Gate logic**: If a blocked app (default: `com.instagram.android`) is in foreground AND today's reading is NOT complete → launch DoomGuard to front.
+- **Approach**: Foreground service polls `UsageStatsManager.queryEvents()` every 1s, tracking the most recent `MOVE_TO_FOREGROUND` event in a 60s window to identify the current foreground app.
+- **Gate logic**: If a blocked app (configurable, default: `com.instagram.android`) is in foreground AND today's reading is NOT complete → draw a full-screen `SYSTEM_ALERT_WINDOW` overlay with a rotating scripture quote and a "Open DoomGuard" button. Instagram-specific copy ("Open DoomGuard Messages") routes to the in-app WebView in DM mode.
 - **Reading state sync**: `useBibleReading` calls `UsageMonitor.setReadingComplete()` whenever completion state changes. The native service reads from SharedPreferences (`doomguard_monitor` prefs, key `reading_complete_date` = ISO date string).
-- **Permissions required**: `PACKAGE_USAGE_STATS` (user must grant in Android Settings > Usage Access), `FOREGROUND_SERVICE`, `POST_NOTIFICATIONS`.
+- **Permissions required**: `PACKAGE_USAGE_STATS` (user must grant in Android Settings > Usage Access), `SYSTEM_ALERT_WINDOW` (Display over other apps), `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS`, `QUERY_ALL_PACKAGES`, `RECEIVE_BOOT_COMPLETED`.
 - **Foreground notification**: Low-importance persistent notification ("DoomGuard active — Protecting you from distractions") on channel `doomguard_monitor`.
-- **Service lifecycle**: Started/stopped via `UsageMonitor.startMonitoring()`/`stopMonitoring()`. Uses `START_STICKY` to survive process death. `useAppBlocker` hook auto-restarts service on app launch if enabled.
+- **Service lifecycle**: Started/stopped via `UsageMonitor.startMonitoring()`/`stopMonitoring()`. Uses `START_STICKY` to survive process death. `useAppBlocker` hook auto-restarts service on app launch if enabled. `BootCompletedReceiver` restarts the service on device reboot when `KEY_BLOCKER_ENABLED` is true.
+- **Day reset hour**: `setResetHour(0–6)` controls when "today" rolls over (default 3 AM) so late-night reading still counts for the prior day.
 - **Cooldown**: The service uses a 5s `RECENT_THRESHOLD_MS` window to detect the foreground app, avoiding re-triggering while DoomGuard is already in front.
 
 ### Verse of the Day

@@ -7,11 +7,13 @@
 import type { IBibleReadingService } from "../domain/IBibleReadingService";
 import type { IScriptureProvider } from "../domain/IScriptureProvider";
 import type { ICommentaryService } from "../domain/ICommentaryService";
+import type { IChatService } from "../domain/IChatService";
 import type { AIProviderType } from "../storage/keys";
 
 import { LocalReadingRepository } from "./local/LocalReadingRepository";
 import { BibleAPIClient } from "./scripture/BibleAPIClient";
 import { AICommentaryService } from "./commentary/AICommentaryService";
+import { AIChatService } from "./chat/AIChatService";
 import { StreakTracker } from "./local/StreakTracker";
 
 // ── Singletons ────────────────────────────────────────────
@@ -19,6 +21,7 @@ import { StreakTracker } from "./local/StreakTracker";
 let readingService: IBibleReadingService | null = null;
 let scriptureProvider: IScriptureProvider | null = null;
 let commentaryService: AICommentaryService | null = null;
+let chatService: AIChatService | null = null;
 let streakTracker: StreakTracker | null = null;
 
 // ── Reading Service ───────────────────────────────────────
@@ -56,6 +59,15 @@ export function getCommentaryService(): ICommentaryService & {
   return commentaryService;
 }
 
+// ── Chat Service ────────────────────────────────────────
+
+export function getChatService(): IChatService {
+  if (!chatService) {
+    chatService = new AIChatService();
+  }
+  return chatService;
+}
+
 // ── Streak Tracker ──────────────────────────────────────
 
 export function getStreakTracker(): StreakTracker {
@@ -71,5 +83,6 @@ export function resetAllServices(): void {
   readingService = null;
   scriptureProvider = null;
   commentaryService = null;
+  chatService = null;
   streakTracker = null;
 }

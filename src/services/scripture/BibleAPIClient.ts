@@ -69,6 +69,11 @@ interface BollsVerse {
 // Avoids repeated AsyncStorage reads within the same session.
 const memoryCache = new Map<string, Chapter>();
 
+/** Test-only: clear the module-level memory cache between specs. */
+export function _clearMemoryCacheForTests(): void {
+  memoryCache.clear();
+}
+
 export class BibleAPIClient implements IScriptureProvider {
   private version: string;
 
@@ -83,27 +88,22 @@ export class BibleAPIClient implements IScriptureProvider {
     const cacheKey = this.cacheKey(book, chapter);
     const mem = memoryCache.get(cacheKey);
     if (mem) {
-      console.log(`[PERF] getChapterSync HIT memory: ${book} ${chapter}`);
       return mem;
     }
     const bundled = getFromBundle(this.version, book, chapter);
     if (bundled) {
-      console.log(`[PERF] getChapterSync HIT bundle: ${book} ${chapter}`);
       memoryCache.set(cacheKey, bundled);
       return bundled;
     }
-    console.log(`[PERF] getChapterSync MISS: ${book} ${chapter} (version=${this.version})`);
     return null;
   }
 
   async fetchChapter(book: string, chapter: number): Promise<Chapter> {
-    const t0 = Date.now();
     const cacheKey = this.cacheKey(book, chapter);
 
     // 1. Check in-memory cache (instant)
     const mem = memoryCache.get(cacheKey);
     if (mem) {
-      console.log(`[PERF] fetchChapter memory hit: ${book} ${chapter} (${Date.now() - t0}ms)`);
       return mem;
     }
 
@@ -111,7 +111,6 @@ export class BibleAPIClient implements IScriptureProvider {
     const bundled = getFromBundle(this.version, book, chapter);
     if (bundled) {
       memoryCache.set(cacheKey, bundled);
-      console.log(`[PERF] fetchChapter bundle hit: ${book} ${chapter} (${Date.now() - t0}ms)`);
       return bundled;
     }
 
@@ -119,19 +118,16 @@ export class BibleAPIClient implements IScriptureProvider {
     const cached = await this.getFromCache(cacheKey);
     if (cached) {
       memoryCache.set(cacheKey, cached);
-      console.log(`[PERF] fetchChapter AsyncStorage hit: ${book} ${chapter} (${Date.now() - t0}ms)`);
       return cached;
     }
 
     // 4. Fetch from network
-    console.log(`[PERF] fetchChapter network fetch: ${book} ${chapter}`);
     const result = isBollsVersion(this.version)
       ? await this.fetchFromBolls(book, chapter)
       : await this.fetchFromWldeh(book, chapter);
 
     memoryCache.set(cacheKey, result);
     await this.saveToCache(cacheKey, result);
-    console.log(`[PERF] fetchChapter network done: ${book} ${chapter} (${Date.now() - t0}ms)`);
     return result;
   }
 

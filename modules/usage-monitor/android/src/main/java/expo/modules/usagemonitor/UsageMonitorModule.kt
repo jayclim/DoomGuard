@@ -58,6 +58,7 @@ class UsageMonitorModule : Module() {
       if (!hasUsageStatsPermission()) {
         throw Exception("Usage stats permission not granted")
       }
+      prefs.edit().putBoolean(KEY_BLOCKER_ENABLED, true).apply()
       val intent = Intent(context, AppMonitorService::class.java)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         context.startForegroundService(intent)
@@ -68,6 +69,7 @@ class UsageMonitorModule : Module() {
     }
 
     Function("stopMonitoring") {
+      prefs.edit().putBoolean(KEY_BLOCKER_ENABLED, false).apply()
       val intent = Intent(context, AppMonitorService::class.java)
       context.stopService(intent)
     }
@@ -115,6 +117,18 @@ class UsageMonitorModule : Module() {
       target
     }
 
+    // ── Day reset hour ───────────────────────────────────────
+
+    Function("setResetHour") { hour: Int ->
+      val clamped = hour.coerceIn(0, 6)
+      Log.d(TAG, "setResetHour: $clamped")
+      prefs.edit().putInt(KEY_RESET_HOUR, clamped).apply()
+    }
+
+    Function("getResetHour") {
+      prefs.getInt(KEY_RESET_HOUR, DEFAULT_RESET_HOUR)
+    }
+
     // ── Installed apps list ─────────────────────────────────
 
     Function("getInstalledApps") {
@@ -157,6 +171,8 @@ class UsageMonitorModule : Module() {
 
   private fun todayIso(): String {
     val cal = java.util.Calendar.getInstance()
+    val resetHour = prefs.getInt(KEY_RESET_HOUR, DEFAULT_RESET_HOUR)
+    cal.add(java.util.Calendar.HOUR_OF_DAY, -resetHour)
     return String.format(
       "%04d-%02d-%02d",
       cal.get(java.util.Calendar.YEAR),
@@ -169,6 +185,9 @@ class UsageMonitorModule : Module() {
     const val PREFS_NAME = "doomguard_monitor"
     const val KEY_COMPLETE_DATE = "reading_complete_date"
     const val KEY_BLOCKED_PACKAGES = "blocked_packages"
+    const val KEY_RESET_HOUR = "reset_hour"
+    const val KEY_BLOCKER_ENABLED = "app_blocker_enabled"
+    const val DEFAULT_RESET_HOUR = 3
     val DEFAULT_BLOCKED = setOf("com.instagram.android")
   }
 }

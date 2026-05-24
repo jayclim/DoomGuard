@@ -1,13 +1,36 @@
 {
   "name": "doomguard",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "description": "An Android app that gates Instagram access behind daily Bible reading — embeds a dual-mode Instagram WebView, a native UsageStatsManager-powered app blocker, and an optional multi-provider AI study assistant.",
   "main": "index.ts",
+  "author": "Jayden Lim",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jayclim/DoomGuard.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jayclim/DoomGuard/issues"
+  },
+  "homepage": "https://github.com/jayclim/DoomGuard#readme",
+  "keywords": [
+    "bible",
+    "expo",
+    "react-native",
+    "android",
+    "app-blocker",
+    "instagram",
+    "webview",
+    "usage-stats",
+    "ai"
+  ],
   "scripts": {
     "start": "expo start --tunnel",
     "android": "expo run:android --localhost",
     "ios": "expo run:ios",
     "web": "expo start --web",
     "test": "jest",
+    "typecheck": "tsc --noEmit",
     "postinstall": "patch-package"
   },
   "jest": {
@@ -27,12 +50,14 @@
     "@react-navigation/bottom-tabs": "^7.15.5",
     "@react-navigation/native": "^7.1.33",
     "@react-navigation/native-stack": "^7.14.5",
+    "@shopify/flash-list": "2.0.2",
     "expo": "~55.0.7",
     "expo-font": "~55.0.4",
     "expo-haptics": "~55.0.9",
     "expo-navigation-bar": "~55.0.9",
     "expo-splash-screen": "~55.0.11",
     "expo-status-bar": "~55.0.4",
+    "expo-updates": "~55.0.19",
     "react": "19.2.0",
     "react-native": "0.83.2",
     "react-native-safe-area-context": "~5.6.2",
@@ -46,6 +71,5 @@
     "jest-expo": "^55.0.10",
     "patch-package": "^8.0.1",
     "typescript": "~5.9.2"
-  },
-  "private": true
+  }
 }

@@ -8,6 +8,7 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   Alert,
   Animated,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -30,6 +31,17 @@ import type { FontSizeOption } from "../hooks/useFontSize";
 import { useReadingMode } from "../hooks/useReadingMode";
 import type { ReadingMode } from "../domain/models";
 import { useAppBlocker } from "../hooks/useAppBlocker";
+import { useAIEnabled } from "../hooks/useAIEnabled";
+import { setResetHour as setResetHourGlobal } from "../data/reading-plan";
+
+const RESET_HOUR_OPTIONS = [
+  { value: 0, label: "12 AM" },
+  { value: 2, label: "2 AM" },
+  { value: 3, label: "3 AM" },
+  { value: 4, label: "4 AM" },
+  { value: 5, label: "5 AM" },
+  { value: 6, label: "6 AM" },
+];
 
 // ── App blocker groups ──────────────────────────────────
 
@@ -109,12 +121,13 @@ const VERSION_LABELS: Record<string, string> = {
   "NIV":    "New International Version (NIV)",
   "ESV":    "English Standard Version (ESV)",
   "NKJV":   "New King James Version (NKJV)",
-  "en-kjv": "King James Version (KJV)",
-  "en-bsb": "Berean Standard Bible (BSB)",
-  "en-web": "World English Bible (WEB)",
-  "en-asv": "American Standard Version (ASV)",
-  "en-bbe": "Bible in Basic English (BBE)",
-  "en-ylt": "Young's Literal Translation (YLT)",
+  // TODO: Re-enable additional versions when ready
+  // "en-kjv": "King James Version (KJV)",
+  // "en-bsb": "Berean Standard Bible (BSB)",
+  // "en-web": "World English Bible (WEB)",
+  // "en-asv": "American Standard Version (ASV)",
+  // "en-bbe": "Bible in Basic English (BBE)",
+  // "en-ylt": "Young's Literal Translation (YLT)",
 };
 
 const VERSIONS = Object.keys(VERSION_LABELS);
@@ -153,10 +166,8 @@ const MODEL_STORAGE: Record<AIProviderType, string> = {
 };
 
 export function SettingsScreen() {
-  const _renderStart = Date.now();
-  console.log(`[PERF] SettingsScreen render START`);
-
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const { aiEnabled, setAIEnabled } = useAIEnabled();
 
   // Fade-in animation
   const fadeAnim = useRef(new Animated.Value(0)).current;
@@ -196,6 +207,9 @@ export function SettingsScreen() {
   const appBlocker = useAppBlocker();
   const prefetch = usePrefetch();
 
+  // Day reset hour
+  const [resetHour, setResetHourState] = useState(3);
+
   // Blocked apps picker
   const [appDropdownOpen, setAppDropdownOpen] = useState(false);
   const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
@@ -203,7 +217,6 @@ export function SettingsScreen() {
   // ── Load saved state ──────────────────────────────────
 
   useEffect(() => {
-    const t0 = Date.now();
     const svc = getCommentaryService();
 
     // Load keys + models (synchronous from in-memory service state)
@@ -223,7 +236,6 @@ export function SettingsScreen() {
     setKeys(loadedKeys);
     setModels(loadedModels);
     setCustomModels(loadedCustom);
-    console.log(`[PERF] SettingsScreen keys/models loaded (${Date.now() - t0}ms)`);
 
     // Read from preloaded cache (already batched via multiGet at app start)
     const applyCache = () => {
@@ -237,7 +249,8 @@ export function SettingsScreen() {
       if (theme === "dark" || theme === "light" || theme === "system") setIgTheme(theme);
       const scroll = getCached(STORAGE_KEYS.INFINITE_SCROLL);
       if (scroll === "true") setInfiniteScroll(true);
-      console.log(`[PERF] SettingsScreen cache applied (${Date.now() - t0}ms)`);
+      const rh = getCached(STORAGE_KEYS.RESET_HOUR);
+      if (rh != null) setResetHourState(parseInt(rh, 10));
     };
 
     if (isPreloaded()) {
@@ -249,14 +262,11 @@ export function SettingsScreen() {
     // Load installed apps for blocker groups
     if (appBlocker.available) {
       try {
-        const t1 = Date.now();
         const apps = appBlocker.getInstalledApps();
-        console.log(`[PERF] SettingsScreen getInstalledApps: ${apps.length} apps (${Date.now() - t1}ms)`);
         setInstalledApps(apps);
       } catch {}
     }
 
-    console.log(`[PERF] SettingsScreen useEffect total (${Date.now() - t0}ms)`);
   }, []);
 
   // ── AI provider actions ───────────────────────────────
@@ -314,6 +324,20 @@ export function SettingsScreen() {
     await AsyncStorage.setItem(STORAGE_KEYS.INSTAGRAM_THEME, theme);
   }, []);
 
+  const handleResetHourChange = useCallback(async (hour: number) => {
+    setResetHourState(hour);
+    await AsyncStorage.setItem(STORAGE_KEYS.RESET_HOUR, String(hour));
+    setResetHourGlobal(hour);
+    // Sync to native SharedPreferences
+    if (Platform.OS === "android") {
+      try {
+        const { getUsageMonitor } = require("../../modules/usage-monitor/src");
+        const mod = getUsageMonitor();
+        if (mod) mod.setResetHour(hour);
+      } catch {}
+    }
+  }, []);
+
   const toggleInfiniteScroll = useCallback(async () => {
     const next = !infiniteScroll;
     setInfiniteScroll(next);
@@ -346,7 +370,6 @@ export function SettingsScreen() {
 
   // ── Render ────────────────────────────────────────────
 
-  console.log(`[PERF] SettingsScreen render body done (${Date.now() - _renderStart}ms)`);
 
   return (
     <Animated.View style={{ flex: 1, opacity: fadeAnim }}>
@@ -538,110 +561,155 @@ export function SettingsScreen() {
         </View>
       )}
 
-      {/* AI Study Notes — Multi-provider */}
+      {/* Day Reset Hour */}
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>AI STUDY NOTES</Text>
+        <Text style={styles.sectionTitle}>DAY RESET HOUR</Text>
         <Text style={styles.description}>
-          Configure your AI provider for study notes and verse explanations.
-          All keys are saved — tap the radio to switch the active provider.
+          When does your "reading day" roll over? Before this hour, it still
+          counts as the previous day.
         </Text>
-
-        {PROVIDERS.map((p) => {
-          const preset = PROVIDER_PRESETS[p];
-          const isActive = p === activeProvider;
-          const isCustom = customModels[p];
-          const hasKey = keys[p].trim().length > 0;
-
-          return (
-            <View
-              key={p}
-              style={[styles.providerCard, isActive && styles.providerCardActive]}
-            >
-              {/* Provider header: radio + name + key status */}
+        <View style={[styles.toggleRow, { flexWrap: "wrap", gap: 8 }]}>
+          {RESET_HOUR_OPTIONS.map(({ value, label }) => {
+            const isActive = value === resetHour;
+            return (
               <TouchableOpacity
-                style={styles.providerHeader}
-                onPress={() => selectProvider(p)}
+                key={value}
+                style={[styles.toggleBtn, { flex: 0, paddingHorizontal: 16 }, isActive && styles.toggleBtnActive]}
+                onPress={() => handleResetHourChange(value)}
                 activeOpacity={0.7}
               >
-                <View style={[styles.radio, isActive && styles.radioActive]}>
-                  {isActive && <View style={styles.radioDot} />}
-                </View>
-                <Text style={[styles.providerName, isActive && styles.providerNameActive]}>
-                  {preset.label}
+                <Text style={[styles.toggleBtnText, isActive && styles.toggleBtnTextActive]}>
+                  {label}
                 </Text>
-                {hasKey && !isActive && (
-                  <Text style={styles.keyConfigured}>Key saved</Text>
-                )}
               </TouchableOpacity>
+            );
+          })}
+        </View>
+      </View>
 
-              {/* Expanded content — only shown for the active provider */}
-              {isActive && (
-                <View style={styles.providerDetails}>
-                  {/* API Key input */}
-                  <Text style={styles.modelLabel}>API Key</Text>
-                  <TextInput
-                    style={styles.input}
-                    placeholder={preset.placeholder}
-                    placeholderTextColor="#4A3F34"
-                    value={keys[p]}
-                    onChangeText={(v) => updateKey(p, v)}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    secureTextEntry
-                  />
+      {/* AI Study Notes — Multi-provider */}
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>AI FEATURES</Text>
+        <Text style={styles.description}>
+          Enable AI-powered Bible chat, study notes, and verse explanations.
+        </Text>
 
-                  {/* Model selection */}
-                  <Text style={styles.modelLabel}>Model</Text>
-                  <View style={styles.modelRow}>
-                    {preset.models.map((m) => {
-                      const selected = !isCustom && models[p] === m.id;
-                      return (
-                        <TouchableOpacity
-                          key={m.id}
-                          style={[styles.modelBtn, selected && styles.modelBtnActive]}
-                          onPress={() => selectPresetModel(p, m.id)}
-                          activeOpacity={0.7}
-                        >
-                          <Text style={[styles.modelBtnText, selected && styles.modelBtnTextActive]}>
-                            {m.label}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                    <TouchableOpacity
-                      style={[styles.modelBtn, isCustom && styles.modelBtnActive]}
-                      onPress={() => enableCustomModel(p)}
-                      activeOpacity={0.7}
-                    >
-                      <Text style={[styles.modelBtnText, isCustom && styles.modelBtnTextActive]}>
-                        Custom
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-
-                  {/* Custom model input */}
-                  {isCustom && (
-                    <TextInput
-                      style={[styles.input, { marginTop: 8 }]}
-                      placeholder="Enter model ID..."
-                      placeholderTextColor="#4A3F34"
-                      value={models[p]}
-                      onChangeText={(v) => updateCustomModel(p, v)}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                    />
-                  )}
-                </View>
-              )}
-            </View>
-          );
-        })}
-
-        <TouchableOpacity style={styles.saveBtn} onPress={saveAllAI} activeOpacity={0.8}>
-          <Text style={styles.saveBtnText}>
-            {aiSaved ? "Saved!" : "Save All"}
+        <TouchableOpacity
+          style={[styles.toggleSingle, aiEnabled && styles.toggleSingleActive]}
+          onPress={() => setAIEnabled(!aiEnabled)}
+          activeOpacity={0.7}
+        >
+          <Text style={[styles.toggleSingleText, aiEnabled && styles.toggleSingleTextActive]}>
+            {aiEnabled ? "Enabled" : "Disabled"}
           </Text>
         </TouchableOpacity>
+
+        {aiEnabled && (
+          <Text style={[styles.description, { marginTop: 12 }]}>
+            Configure your AI provider below. All keys are saved — tap the radio to switch the active provider.
+          </Text>
+        )}
+
+        {aiEnabled && (
+          <>
+            {PROVIDERS.map((p) => {
+              const preset = PROVIDER_PRESETS[p];
+              const isActive = p === activeProvider;
+              const isCustom = customModels[p];
+              const hasKey = keys[p].trim().length > 0;
+
+              return (
+                <View
+                  key={p}
+                  style={[styles.providerCard, isActive && styles.providerCardActive]}
+                >
+                  {/* Provider header: radio + name + key status */}
+                  <TouchableOpacity
+                    style={styles.providerHeader}
+                    onPress={() => selectProvider(p)}
+                    activeOpacity={0.7}
+                  >
+                    <View style={[styles.radio, isActive && styles.radioActive]}>
+                      {isActive && <View style={styles.radioDot} />}
+                    </View>
+                    <Text style={[styles.providerName, isActive && styles.providerNameActive]}>
+                      {preset.label}
+                    </Text>
+                    {hasKey && !isActive && (
+                      <Text style={styles.keyConfigured}>Key saved</Text>
+                    )}
+                  </TouchableOpacity>
+
+                  {/* Expanded content — only shown for the active provider */}
+                  {isActive && (
+                    <View style={styles.providerDetails}>
+                      {/* API Key input */}
+                      <Text style={styles.modelLabel}>API Key</Text>
+                      <TextInput
+                        style={styles.input}
+                        placeholder={preset.placeholder}
+                        placeholderTextColor="#4A3F34"
+                        value={keys[p]}
+                        onChangeText={(v) => updateKey(p, v)}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        secureTextEntry
+                      />
+
+                      {/* Model selection */}
+                      <Text style={styles.modelLabel}>Model</Text>
+                      <View style={styles.modelRow}>
+                        {preset.models.map((m) => {
+                          const selected = !isCustom && models[p] === m.id;
+                          return (
+                            <TouchableOpacity
+                              key={m.id}
+                              style={[styles.modelBtn, selected && styles.modelBtnActive]}
+                              onPress={() => selectPresetModel(p, m.id)}
+                              activeOpacity={0.7}
+                            >
+                              <Text style={[styles.modelBtnText, selected && styles.modelBtnTextActive]}>
+                                {m.label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                        <TouchableOpacity
+                          style={[styles.modelBtn, isCustom && styles.modelBtnActive]}
+                          onPress={() => enableCustomModel(p)}
+                          activeOpacity={0.7}
+                        >
+                          <Text style={[styles.modelBtnText, isCustom && styles.modelBtnTextActive]}>
+                            Custom
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      {/* Custom model input */}
+                      {isCustom && (
+                        <TextInput
+                          style={[styles.input, { marginTop: 8 }]}
+                          placeholder="Enter model ID..."
+                          placeholderTextColor="#4A3F34"
+                          value={models[p]}
+                          onChangeText={(v) => updateCustomModel(p, v)}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                        />
+                      )}
+                    </View>
+                  )}
+                </View>
+              );
+            })}
+
+            <TouchableOpacity style={styles.saveBtn} onPress={saveAllAI} activeOpacity={0.8}>
+              <Text style={styles.saveBtnText}>
+                {aiSaved ? "Saved!" : "Save All"}
+              </Text>
+            </TouchableOpacity>
+          </>
+        )}
       </View>
 
       {/* Bible Version */}

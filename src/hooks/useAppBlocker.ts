@@ -79,13 +79,17 @@ export function useAppBlocker() {
     const listener = () => forceUpdate((n) => n + 1);
     listeners.add(listener);
 
-    // Re-check permission when user returns from settings
+    // Re-check permission and restart service when user returns from background
     const sub = AppState.addEventListener("change", (nextState) => {
       if (appStateRef.current === "background" && nextState === "active") {
         const mod = getNativeModule();
         if (mod) {
           hasPermission = mod.hasUsageStatsPermission();
           try { hasOverlayPermission = mod.canDrawOverlays(); } catch {}
+          // Restart monitoring service if it should be running but died
+          if (enabled && hasPermission && !mod.isMonitoring()) {
+            mod.startMonitoring();
+          }
           notify();
         }
       }

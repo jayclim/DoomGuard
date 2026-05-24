@@ -19,11 +19,12 @@ import { useFonts,
 } from "@expo-google-fonts/noto-serif";
 import { AppNavigator } from "./src/navigation/AppNavigator";
 import type { RootStackParamList } from "./src/navigation/AppNavigator";
-import { getCommentaryService, getReadingService, getScriptureProvider } from "./src/services/factory";
+import { getCommentaryService, getChatService, getReadingService, getScriptureProvider } from "./src/services/factory";
 import { LocalReadingRepository } from "./src/services/local/LocalReadingRepository";
 import { STORAGE_KEYS } from "./src/storage/keys";
 import type { AIProviderType } from "./src/storage/keys";
 import { preloadSettings } from "./src/storage/preload";
+import { setResetHour } from "./src/data/reading-plan";
 
 SplashScreen.preventAutoHideAsync();
 
@@ -56,9 +57,16 @@ export default function App() {
         STORAGE_KEYS.AI_OPENAI_MODEL,
         STORAGE_KEYS.AI_GEMINI_MODEL,
         STORAGE_KEYS.BIBLE_VERSION,
+        STORAGE_KEYS.RESET_HOUR,
       ];
       const results = await AsyncStorage.multiGet(allKeys);
       const map = new Map(results);
+
+      // Restore day reset hour (must happen before getTodayEntry).
+      const resetHourStr = map.get(STORAGE_KEYS.RESET_HOUR);
+      if (resetHourStr) {
+        setResetHour(parseInt(resetHourStr, 10));
+      }
 
       // Restore AI provider keys.
       const svc = getCommentaryService();
@@ -82,6 +90,9 @@ export default function App() {
       if (openaiModel) svc.setProviderModel("openai", openaiModel);
       const geminiModel = map.get(STORAGE_KEYS.AI_GEMINI_MODEL);
       if (geminiModel) svc.setProviderModel("gemini", geminiModel);
+
+      // Initialize chat service singleton (reads config from commentary service).
+      getChatService();
 
       // Restore saved Bible version.
       const version = map.get(STORAGE_KEYS.BIBLE_VERSION);

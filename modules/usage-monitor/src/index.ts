@@ -18,6 +18,8 @@ interface UsageMonitorNative {
   setBlockedPackages(packages: string[]): void;
   getPendingNavTarget(): string | null;
   getInstalledApps(): InstalledApp[];
+  setResetHour(hour: number): void;
+  getResetHour(): number;
 }
 
 let _mod: UsageMonitorNative | null = null;

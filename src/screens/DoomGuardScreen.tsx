@@ -28,6 +28,8 @@ import { getReadingService } from "../services/factory";
 import { LocalReadingRepository } from "../services/local/LocalReadingRepository";
 import { calculatePlanDay, BOOKS, findChapterIndex } from "../data/reading-plan";
 import { ProgressBar } from "../components/ProgressBar";
+import { ChatButton } from "../components/ChatButton";
+import { useChatOverlay } from "../navigation/AppNavigator";
 
 const SERIF_REGULAR = Platform.select({ ios: "Georgia", default: "NotoSerif_400Regular" });
 
@@ -44,6 +46,7 @@ interface VerseData {
 
 export function DoomGuardScreen() {
   const navigation = useNavigation<NavProp>();
+  const { openChat } = useChatOverlay();
   const { isComplete, todayEntry, plan, refresh } = useBibleReading();
   const { streak } = useStreak();
   const [missedDays, setMissedDays] = useState<DayEntry[]>([]);
@@ -103,7 +106,6 @@ export function DoomGuardScreen() {
 
   const openReading = useCallback(
     (dayNumber: number, initialChapterIdx?: number) => {
-      console.log(`[PERF] openReading tapped, navigating to Reading day=${dayNumber} at ${Date.now()}`);
       navigation.navigate("Reading", { dayNumber, initialChapterIdx });
     },
     [navigation]
@@ -159,9 +161,18 @@ export function DoomGuardScreen() {
   const isVotdMode = planConfig?.mode === "just-read" && planConfig?.dailyType === "votd";
   const isCatchUp = planConfig?.mode === "catching-up";
   const displayTotalDays = totalDays;
+
   const todayDay = todayEntry?.day ?? 1;
-  const displayDay = todayDay;
-  const displayDayTotal = isCatchUp ? (planConfig?.catchUpDays ?? totalDays) : displayTotalDays;
+
+  // For catch-up: show overall timeline position using original values
+  // (plan may have been regenerated, resetting startDate/catchUpDays)
+  let displayDay = todayDay;
+  let displayDayTotal = isCatchUp ? (planConfig?.catchUpDays ?? totalDays) : displayTotalDays;
+  if (isCatchUp && planConfig?.originalStartDate && planConfig?.originalCatchUpDays) {
+    const origStart = new Date(planConfig.originalStartDate);
+    displayDay = calculatePlanDay(origStart, new Date(), planConfig.originalCatchUpDays);
+    displayDayTotal = planConfig.originalCatchUpDays;
+  }
 
   const markVotdComplete = useCallback(async () => {
     if (!plan) return;
@@ -186,6 +197,7 @@ export function DoomGuardScreen() {
             {totalDays > 0 ? `Day ${displayDay} of ${displayDayTotal}` : isVotdMode ? "Verse of the Day" : "Daily Reading"}
           </Text>
         </View>
+        <ChatButton onPress={() => openChat()} />
       </View>
 
       {/* ── Progress bar ── */}

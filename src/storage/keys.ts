@@ -36,8 +36,16 @@ export const STORAGE_KEYS = {
   // App blocker
   APP_BLOCKER_ENABLED: "@doomguard/appBlockerEnabled",
 
+  // Day reset hour (0-6, default 3 = 3 AM)
+  RESET_HOUR: "@doomguard/resetHour",
+
   // Scripture prefetch progress (JSON: Record<version, lastPrefetchedIndex>)
   PREFETCH_PROGRESS: "@doomguard/prefetchProgress",
+
+  // AI chat
+  CHAT_MESSAGES: "@doomguard/chatMessages",
+  CHAT_CONTEXT: "@doomguard/chatContext",
+  AI_ENABLED: "@doomguard/aiEnabled",
 } as const;
 
 export type AIProviderType = "anthropic" | "openai" | "gemini";

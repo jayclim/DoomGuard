@@ -18,6 +18,8 @@ const PRELOAD_KEYS = [
   STORAGE_KEYS.BIBLE_VERSION,
   STORAGE_KEYS.INSTAGRAM_THEME,
   STORAGE_KEYS.AI_PROVIDER,
+  STORAGE_KEYS.AI_ENABLED,
+  STORAGE_KEYS.RESET_HOUR,
 ] as const;
 
 const cache = new Map<string, string | null>();

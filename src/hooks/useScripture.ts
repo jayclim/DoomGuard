@@ -1,8 +1,8 @@
 // src/hooks/useScripture.ts
 // ─────────────────────────────────────────────────────────
 // Hook that fetches one or more chapters for today's reading.
-// Streams chapters incrementally so the first chapter appears
-// immediately rather than waiting for all chapters to load.
+// Supports progressive loading: center chapter appears instantly,
+// neighbors load in the background with skeleton placeholders.
 // ─────────────────────────────────────────────────────────
 
 import { useState, useEffect, useCallback, useRef } from "react";
@@ -11,10 +11,10 @@ import { getScriptureProvider } from "../services/factory";
 import { BibleAPIClient } from "../services/scripture/BibleAPIClient";
 
 interface UseScriptureResult {
-  /** All chapters loaded so far (streams in incrementally). */
-  chapters: Chapter[];
+  /** Chapters array (same length as refs). null = not yet loaded (show skeleton). */
+  chapters: (Chapter | null)[];
 
-  /** True while the first chapter is still loading. */
+  /** True while the initial/center chapter is still loading. */
   loading: boolean;
 
   /** Error message, if any. */
@@ -24,8 +24,20 @@ interface UseScriptureResult {
   refresh: () => void;
 }
 
+interface UseScriptureOptions {
+  /** Index of the chapter to load first (others load progressively). */
+  centerIndex?: number;
+}
+
+/** Try to resolve a single ref synchronously from cache/bundle. */
+function trySyncResolveOne(ref: ChapterRef): Chapter | null {
+  const provider = getScriptureProvider();
+  if (!(provider instanceof BibleAPIClient)) return null;
+  return provider.getChapterSync(ref.book, ref.chapter);
+}
+
 /** Try to resolve all refs synchronously from cache/bundle. */
-function trySyncResolve(refs: ChapterRef[]): Chapter[] | null {
+function trySyncResolveAll(refs: ChapterRef[]): Chapter[] | null {
   const provider = getScriptureProvider();
   if (!(provider instanceof BibleAPIClient)) return null;
   const results: Chapter[] = [];
@@ -37,25 +49,20 @@ function trySyncResolve(refs: ChapterRef[]): Chapter[] | null {
   return results;
 }
 
-export function useScripture(refs: ChapterRef[]): UseScriptureResult {
+export function useScripture(
+  refs: ChapterRef[],
+  options?: UseScriptureOptions
+): UseScriptureResult {
   const provider = getScriptureProvider();
+  const centerIndex = options?.centerIndex;
+  const isProgressive = centerIndex != null && refs.length > 1;
 
   // Stable key: only changes when the actual book/chapter list changes.
   const refsKey = JSON.stringify(refs.map((r) => `${r.book}:${r.chapter}`));
 
-  // Try synchronous resolution on initial render
-  const syncResult = refs.length > 0 ? trySyncResolve(refs) : null;
-  const hasSyncData = syncResult !== null && syncResult.length > 0;
-
-  const [chapters, setChapters] = useState<Chapter[]>(hasSyncData ? syncResult : []);
-  const [loading, setLoading] = useState(!hasSyncData);
+  const [chapters, setChapters] = useState<(Chapter | null)[]>([]);
+  const [loading, setLoading] = useState(refs.length > 0);
   const [error, setError] = useState<string | null>(null);
-
-  if (hasSyncData) {
-    console.log(`[PERF] useScripture SYNC resolved ${syncResult.length} chapters instantly`);
-  } else {
-    console.log(`[PERF] useScripture ASYNC path for ${refs.length} chapters`);
-  }
 
   const refsRef = useRef(refs);
   refsRef.current = refs;
@@ -64,7 +71,6 @@ export function useScripture(refs: ChapterRef[]): UseScriptureResult {
   const loadIdRef = useRef(0);
 
   const load = useCallback(async () => {
-    const t0 = Date.now();
     const currentRefs = refsRef.current;
     const loadId = ++loadIdRef.current;
 
@@ -74,21 +80,64 @@ export function useScripture(refs: ChapterRef[]): UseScriptureResult {
       return;
     }
 
-    // Check if sync data is already set (skip redundant async load on mount)
-    const syncCheck = trySyncResolve(currentRefs);
-    if (syncCheck) {
-      console.log(`[PERF] useScripture load() sync shortcut (${Date.now() - t0}ms)`);
-      setChapters(syncCheck);
-      setLoading(false);
+    // ── Single chapter: resolve immediately ──
+    if (currentRefs.length === 1) {
+      const sync = trySyncResolveOne(currentRefs[0]);
+      if (sync) {
+        setChapters([sync]);
+        setLoading(false);
+        return;
+      }
+      // Fall through to async
+    }
+
+    // ── Multi-chapter loading (FlashList virtualizes, so load all at once) ──
+    if (isProgressive) {
+      const ci = centerIndex!;
+      const all: (Chapter | null)[] = new Array(currentRefs.length).fill(null);
+      let allSync = true;
+      for (let i = 0; i < currentRefs.length; i++) {
+        const sync = trySyncResolveOne(currentRefs[i]);
+        all[i] = sync;
+        if (!sync) allSync = false;
+      }
+      if (allSync) {
+        setChapters(all);
+        setLoading(false);
+        return;
+      }
+      // Partial sync — show what we have, async-fill the rest
+      setChapters([...all]);
+      if (all[ci] != null) setLoading(false);
+      for (let i = 0; i < currentRefs.length; i++) {
+        if (all[i] == null) {
+          try {
+            const ch = await provider.fetchChapter(currentRefs[i].book, currentRefs[i].chapter);
+            if (loadIdRef.current !== loadId) return;
+            all[i] = ch;
+            setChapters([...all]);
+            if (i === ci) setLoading(false);
+          } catch {}
+        }
+      }
       return;
     }
 
+    // ── Non-progressive: try all-at-once sync ──
+    if (!isProgressive) {
+      const syncCheck = trySyncResolveAll(currentRefs);
+      if (syncCheck) {
+        setChapters(syncCheck);
+        setLoading(false);
+        return;
+      }
+    }
+
+    // ── Async fallback (network translations or sync miss) ──
     setLoading(true);
     setError(null);
-    console.log(`[PERF] useScripture load() starting async for ${currentRefs.length} chapters`);
 
     try {
-      // Load all chapters concurrently, but stream results as they arrive
       const results = new Array<Chapter | null>(currentRefs.length).fill(null);
       let firstResolved = false;
 
@@ -102,24 +151,15 @@ export function useScripture(refs: ChapterRef[]): UseScriptureResult {
           if (!firstResolved) {
             firstResolved = true;
             setLoading(false);
-            console.log(`[PERF] useScripture first chapter resolved (${Date.now() - t0}ms)`);
           }
 
-          // Build contiguous array from the start (no gaps)
-          const contiguous: Chapter[] = [];
-          for (const ch of results) {
-            if (ch === null) break;
-            contiguous.push(ch);
-          }
-          setChapters(contiguous);
+          setChapters([...results]);
         })
       );
 
-      // Final set with all chapters (in case some resolved out of order)
+      // Final set
       if (loadIdRef.current === loadId) {
-        const all = results.filter((ch): ch is Chapter => ch !== null);
-        setChapters(all);
-        console.log(`[PERF] useScripture all chapters done (${Date.now() - t0}ms)`);
+        setChapters([...results]);
       }
     } catch (err: unknown) {
       if (loadIdRef.current === loadId) {
@@ -127,16 +167,11 @@ export function useScripture(refs: ChapterRef[]): UseScriptureResult {
         setLoading(false);
       }
     }
-  }, [refsKey, provider]);
+  }, [refsKey, provider, isProgressive, centerIndex]);
 
   useEffect(() => {
-    // If we already have sync data, skip the initial async load
-    if (hasSyncData) {
-      console.log(`[PERF] useScripture skipping initial load (sync data available)`);
-      return;
-    }
     load();
-  }, [load, hasSyncData]);
+  }, [load]);
 
   return { chapters, loading, error, refresh: load };
 }
