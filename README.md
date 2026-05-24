@@ -1,23 +1,23 @@
 # DoomGuard
 
-> An Android app that gates Instagram access behind daily Bible reading.
+> An Android distraction-blocker with a configurable daily-habit gate.
 
 [![CI](https://github.com/jayclim/DoomGuard/actions/workflows/ci.yml/badge.svg)](https://github.com/jayclim/DoomGuard/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-C4A97D.svg)](LICENSE)
 [![Platform: Android](https://img.shields.io/badge/platform-Android-2D2620.svg)](#)
 [![Expo SDK 55](https://img.shields.io/badge/Expo-SDK%2055-1C1814.svg)](https://docs.expo.dev/)
 
-DoomGuard turns Instagram into something you have to earn. Open the real Instagram app before you've finished today's Bible reading and a native foreground service yanks you out of it. Open the in-app Instagram tab and you get a WebView locked to direct messages — feed, Reels, and Explore are surgically removed. Finish today's reading and the full Instagram unlocks (minus Reels, which stays blocked forever).
+DoomGuard sits between a user and the apps that steal their attention. A custom Kotlin Expo module runs a foreground service that polls Android's `UsageStatsManager.queryEvents()` to detect the current foreground app; when a user-configured blocked app launches while today's habit is incomplete, a full-screen `SYSTEM_ALERT_WINDOW` overlay drops in over the offending app and routes the user back into DoomGuard. The same gate state controls an embedded WebView — Instagram is rendered locked to `/direct/inbox/` (DMs only) until the habit clears, then unlocks to the full feed with Reels and Explore surgically removed via injected JS.
 
-It is a one-developer Android project, written in TypeScript on Expo with a custom Kotlin Expo module for the system-level blocker. The goal is to make a phone that is honest about what it costs you.
+The habit DoomGuard ships with is daily Bible reading: an adaptive plan generator splits the 31,102-verse canon across however many days the user picks (balancing daily volume by per-chapter word count, not chapter count); NIV, ESV, and NKJV are bundled as JSON for offline reading; an optional BYO-key AI assistant (Anthropic, OpenAI, or Gemini) provides streaming chat and study commentary with tap-to-jump verse citations. The architecture is habit-agnostic — Bible reading is the example, not the thesis.
+
+Built solo in TypeScript on Expo with a custom Kotlin Expo module, `patch-package`'d native WebView, and no backend (all state is on-device in AsyncStorage). For the full technical tour — color palette, navigation graph, dual-plan architecture, every implementation choice — see [CLAUDE.md](CLAUDE.md).
 
 <p align="center">
-  <img src="docs/screenshots/today.png" width="220" alt="Today hub" />
-  <img src="docs/screenshots/reading.png" width="220" alt="Reading screen" />
-  <img src="docs/screenshots/blocker.png" width="220" alt="App blocker overlay" />
+  <img src="docs/screenshots/today.jpg" width="220" alt="Today hub" />
+  <img src="docs/screenshots/reading.jpg" width="220" alt="Reading screen" />
+  <img src="docs/screenshots/blocker.jpg" width="220" alt="App blocker overlay" />
 </p>
-
-> Screenshots not yet captured — see [docs/screenshots/README.md](docs/screenshots/README.md) for the shot list.
 
 ## Features
 
@@ -83,7 +83,7 @@ DoomGuard is built around a small domain layer that screens, hooks, and services
 
 Hooks that need cross-component sync (`useFontSize`, `useReadingMode`, `useAppBlocker`, `useChat`, `useAIEnabled`) use a module-level `Set<Listener>` pattern instead of Context — the same pattern, four lines, with AsyncStorage persistence.
 
-For a deeper tour — color palette, navigation graph, full file inventory, dual-plan architecture, every implementation choice and why — see [CLAUDE.md](CLAUDE.md), which is the internal technical spec and the single source of truth.
+[CLAUDE.md](CLAUDE.md) is the internal technical spec — full file inventory, dual-plan architecture, every implementation choice and why.
 
 ## Getting started
 
